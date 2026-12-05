@@ -18,9 +18,9 @@ from excel_export import export_to_excel
 from excel_preview import ExcelPreviewDialog
 from guide import GuideDialog
 from models import (
-    AttendanceProject, NoClassRange, Student, Subject, Term, default_project,
+    AttendanceProject, NoClassRange, Student, Subject, Term, default_project, sample_project,
 )
-from storage import load_project, save_project
+from storage import has_saved_project, load_project, save_project
 from ui_kit import (
     C, DAYS, Btn, Card, Meter, Pill, ScrollFrame, Toggle,
     apply_theme, ask_form, font, label,
@@ -47,6 +47,7 @@ class AttendanceApp(tk.Tk):
         self.geometry("1280x800")
         self.minsize(1060, 660)
 
+        self._first_run = not has_saved_project()
         self.project = load_project()
         self.current_subject_idx = 0
         self.json_path: Optional[str] = None
@@ -91,6 +92,7 @@ class AttendanceApp(tk.Tk):
         menubar.add_cascade(label="File", menu=file_m)
         tools_m = tk.Menu(menubar, tearoff=0)
         tools_m.add_command(label="Regenerate all schedules", command=self._regen_schedules)
+        tools_m.add_command(label="Load sample class…", command=self._load_sample_project)
         menubar.add_cascade(label="Tools", menu=tools_m)
         help_m = tk.Menu(menubar, tearoff=0)
         help_m.add_command(label="User Guide (F1)", command=lambda: self._open_guide(self.current_page))
@@ -516,7 +518,9 @@ class AttendanceApp(tk.Tk):
             self.status.set("Roster loaded. Mark today's meeting.")
         else:
             self.show_page("classlist")
-            self.status.set("No students yet. Add the class list, then Rollbook opens on Attendance.")
+            self.status.set("No class data yet. Follow the Quick Start guide (F1) to add your first subject.")
+        if self._first_run or not self.project.subjects:
+            self.after(120, lambda: self._open_guide("quickstart"))
 
     # ================================================================ OVERVIEW
     def _build_overview_page(self, page):
@@ -1822,6 +1826,20 @@ class AttendanceApp(tk.Tk):
         self._refresh_overview()
         self._persist()
         self.status.set("All schedules regenerated.")
+
+    def _load_sample_project(self):
+        if self.project.subjects and not messagebox.askyesno(
+            "Load sample class",
+            "Replace current classes with a sample class? Unsaved changes will be overwritten.",
+        ):
+            return
+        self.project = sample_project()
+        self.json_path = None
+        self.current_subject_idx = 0
+        self._prefer_open = True
+        self._refresh_all()
+        self._open_daily_view()
+        self.status.set("Loaded sample class.")
 
     def _on_f1(self, _e=None):
         self._open_guide(self.current_page)

@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import sys
 from pathlib import Path
 
 from models import AttendanceProject, default_project
 
-DB_PATH = Path(__file__).with_name("rollbook.db")
+
+def _resolve_db_path() -> Path:
+    if getattr(sys, "frozen", False):
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Rollbook"
+        return base / "rollbook.db"
+    return Path(__file__).with_name("rollbook.db")
+
+
+DB_PATH = _resolve_db_path()
 
 
 def _connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.execute(
         """
@@ -21,6 +32,17 @@ def _connect() -> sqlite3.Connection:
         """
     )
     return conn
+
+
+def has_saved_project() -> bool:
+    if not DB_PATH.exists():
+        return False
+    conn = _connect()
+    try:
+        row = conn.execute("select 1 from project where id = 1").fetchone()
+        return row is not None
+    finally:
+        conn.close()
 
 
 def load_project() -> AttendanceProject:

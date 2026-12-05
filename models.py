@@ -522,7 +522,12 @@ class AttendanceProject:
 
 
 def default_project() -> AttendanceProject:
-    """First launch: one class with a sample roster starting from today's date."""
+    """Clean fresh project with today's date defaults and no sample data."""
+    return AttendanceProject()
+
+
+def sample_project() -> AttendanceProject:
+    """Optional demo project with one sample class and roster."""
     today = datetime.now().date()
     proj = AttendanceProject()
     proj.no_class_dates = [
@@ -536,7 +541,6 @@ def default_project() -> AttendanceProject:
         end_time="10:30 AM",
         created_on=today,
     )
-    # Deduplicate meeting_days while keeping order
     subject.meeting_days = list(dict.fromkeys(subject.meeting_days))
     subject.students = [
         Student("Sample Student 1", added_on=today),
@@ -548,7 +552,6 @@ def default_project() -> AttendanceProject:
     ]
     proj.subjects = [subject]
     proj.generate_sessions_for(subject, force=True)
-    # First meeting already marked so term % is visible on first open.
     if subject.sessions:
         session = subject.sessions[0]
         for index in range(len(subject.students)):

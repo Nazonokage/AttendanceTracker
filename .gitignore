@@ -3,6 +3,9 @@ __pycache__/
 *$py.class
 rollbook.db
 *.db
+build/
+dist/
+*.spec
 .venv/
 venv/
 .DS_Store
