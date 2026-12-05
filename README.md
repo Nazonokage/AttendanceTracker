@@ -20,7 +20,7 @@ This app keeps that model but makes the terms, holidays, subjects, and threshold
 | **Flexible terms** | Add / rename / re-date any number of terms. Sessions auto-assign to the first term whose end date is ≥ session date. |
 | **No-class dates** | Holidays / suspensions / breaks – skipped when schedules are generated. |
 | **Subjects & students** | Multiple subjects, meeting days, optional class time schedule (`Start`–`End`), student lists, bulk import from `.txt`. |
-| **Attendance grid** | Auto-selects today's session (`datetime.now()`), manual `◀`/`▶` or `Today` navigation, one-click Present / Absent / blank, live semester %. |
+| **Attendance grid** | Auto-selects today's session (`datetime.now()`), manual `◀`/`▶` or `Today` navigation, one-click Present (`1`) / Late (`0.5`) / Absent (`0`) / blank, live semester %. |
 | **Seating randomizer** | Visual grid with **Randomize seats** (respects pinned seats), **Randomize empty**, **Pin** to lock specific seats, **Swap seats**, **Auto-fill**, **Flip view**, unseated roster list, and activity log. |
 | **User guide (`F1`)** | Press `F1` anywhere (or click **User Guide** in the sidebar / Help menu) for context-sensitive guides and shortcuts. |
 | **Overview / Preview** | Class averages per term, status counts, per-student breakdown. |
@@ -50,8 +50,8 @@ python app.py
 ## How term % is calculated
 
 ```
-Term %     = present_in_term / sessions_held_in_term
-Semester % = total_present   / total_sessions_held
+Term %     = earned_in_term / sessions_held_in_term   (Present=1, Late=0.5, Absent=0)
+Semester % = total_earned   / total_sessions_held
 Status     = Excellent if Sem% ≥ excellent_threshold
              Satisfactory if Sem% ≥ satisfactory_threshold
              else At Risk
@@ -63,7 +63,7 @@ A session counts as “held” once at least one student has a 1 or 0 recorded f
 ## Interface
 
 - Sidebar navigation, one global **Class** picker in the header, flat card layout, colour-coded status pills.
-- Attendance is one-click **Present / Absent** buttons per student (click again to clear), with a live progress bar.
+- Attendance is one-click **Present / Late (0.5) / Absent** buttons per student (click again to clear), with a live progress bar.
 - Every "add" / "edit" action (subject, student, term, no-class date) opens **one modal with all its fields together** – validation errors show inline, Enter saves, Esc cancels.
 - Changes are saved to `rollbook.db` immediately.
 

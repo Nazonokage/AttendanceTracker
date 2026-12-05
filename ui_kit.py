@@ -153,12 +153,12 @@ class Btn(tk.Label):
 
 
 class Toggle(tk.Label):
-    """Present / Absent segmented button."""
+    """Present / Late / Absent segmented button."""
 
-    ON = {"ok": ("#16A34A", "white"), "risk": ("#DC2626", "white")}
+    ON = {"ok": ("#16A34A", "white"), "mid": ("#D97706", "white"), "risk": ("#DC2626", "white")}
 
-    def __init__(self, parent, text, command: Callable, tone="ok"):
-        super().__init__(parent, text=text, font=font(9, True), width=8, pady=5,
+    def __init__(self, parent, text, command: Callable, tone="ok", width: int = 8):
+        super().__init__(parent, text=text, font=font(9, True), width=width, pady=5,
                          cursor="hand2", bg=C["field"], fg=C["muted"])
         self.tone, self.on, self._over = tone, False, False
         self.bind("<Enter>", lambda _e: self._set_over(True))

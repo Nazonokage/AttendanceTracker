@@ -74,13 +74,18 @@ class NoClassRange:
 class Student:
     name: str
     id: Optional[str] = None  # optional student number
+    added_on: Optional[date] = None
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "id": self.id}
+        return {"name": self.name, "id": self.id, "added_on": _date_str(self.added_on)}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Student":
-        return cls(name=data["name"], id=data.get("id"))
+        return cls(
+            name=data["name"],
+            id=data.get("id"),
+            added_on=_parse_date(data.get("added_on")),
+        )
 
 
 @dataclass
@@ -90,8 +95,8 @@ class Session:
     day_name: str = ""  # e.g. Tue
     term_name: str = ""
     held: bool = False  # True once any mark is recorded
-    # marks: student_index -> 1 (present), 0 (absent), None (blank)
-    marks: Dict[int, Optional[int]] = field(default_factory=dict)
+    # marks: student_index -> 1 (present), 0.5 (late), 0 (absent), None (blank)
+    marks: Dict[int, Optional[float]] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -104,7 +109,13 @@ class Session:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Session":
-        marks = {int(k): v for k, v in data.get("marks", {}).items()}
+        marks: Dict[int, Optional[float]] = {}
+        for k, v in data.get("marks", {}).items():
+            if v is None:
+                marks[int(k)] = None
+            else:
+                fv = float(v)
+                marks[int(k)] = int(fv) if fv.is_integer() else fv
         return cls(
             date=_parse_date(data["date"]),
             day_name=data.get("day_name", ""),
@@ -121,6 +132,7 @@ class Subject:
     meeting_days: List[str] = field(default_factory=lambda: ["Mon", "Wed"])  # up to 3
     start_time: str = ""
     end_time: str = ""
+    created_on: Optional[date] = None
     students: List[Student] = field(default_factory=list)
     sessions: List[Session] = field(default_factory=list)
     # seating: list of rows, each row is list of student indices or None
@@ -200,6 +212,7 @@ class Subject:
             "meeting_days": self.meeting_days,
             "start_time": self.start_time,
             "end_time": self.end_time,
+            "created_on": _date_str(self.created_on),
             "students": [s.to_dict() for s in self.students],
             "sessions": [s.to_dict() for s in self.sessions],
             "seating_rows": self.seating_rows,
@@ -217,6 +230,7 @@ class Subject:
             meeting_days=data.get("meeting_days", ["Mon", "Wed"]),
             start_time=data.get("start_time", ""),
             end_time=data.get("end_time", ""),
+            created_on=_parse_date(data.get("created_on")),
             students=[Student.from_dict(s) for s in data.get("students", [])],
             sessions=[Session.from_dict(s) for s in data.get("sessions", [])],
             seating_rows=data.get("seating_rows", 5),
@@ -336,7 +350,7 @@ class AttendanceProject:
             return
 
         # preserve existing marks by date
-        old_marks: Dict[date, Dict[int, Optional[int]]] = {}
+        old_marks: Dict[date, Dict[int, Optional[float]]] = {}
         for sess in subject.sessions:
             old_marks[sess.date] = dict(sess.marks)
 
@@ -387,9 +401,9 @@ class AttendanceProject:
           }
         """
         term_stats: Dict[str, Dict[str, Any]] = {
-            t.name: {"present": 0, "held": 0, "pct": None} for t in self.settings.terms
+            t.name: {"present": 0.0, "held": 0, "pct": None} for t in self.settings.terms
         }
-        total_present = 0
+        total_present = 0.0
         total_held = 0
 
         for sess in subject.sessions:
@@ -399,7 +413,7 @@ class AttendanceProject:
             if not is_held:
                 continue
             total_held += 1
-            present = 1 if mark == 1 else 0
+            present = float(mark) if mark is not None else 0.0
             total_present += present
 
             tname = sess.term_name or self.settings.term_for_date(sess.date)
@@ -408,11 +422,13 @@ class AttendanceProject:
                 term_stats[tname]["present"] += present
 
         for tname, st in term_stats.items():
+            st["present"] = int(st["present"]) if float(st["present"]).is_integer() else round(st["present"], 2)
             if st["held"] > 0:
                 st["pct"] = st["present"] / st["held"]
             else:
                 st["pct"] = None
 
+        clean_total = int(total_present) if float(total_present).is_integer() else round(total_present, 2)
         semester_pct = (total_present / total_held) if total_held > 0 else None
         grade = (
             semester_pct * self.settings.attendance_weight
@@ -423,7 +439,7 @@ class AttendanceProject:
 
         return {
             "terms": term_stats,
-            "total_present": total_present,
+            "total_present": clean_total,
             "total_held": total_held,
             "semester_pct": semester_pct,
             "attendance_grade": grade,
@@ -518,16 +534,17 @@ def default_project() -> AttendanceProject:
         meeting_days=["Tue", "Thu", today.strftime("%a")],
         start_time="09:00 AM",
         end_time="10:30 AM",
+        created_on=today,
     )
     # Deduplicate meeting_days while keeping order
     subject.meeting_days = list(dict.fromkeys(subject.meeting_days))
     subject.students = [
-        Student("Sample Student 1"),
-        Student("Sample Student 2"),
-        Student("Sample Student 3"),
-        Student("Sample Student 4"),
-        Student("Sample Student 5"),
-        Student("Sample Student 6"),
+        Student("Sample Student 1", added_on=today),
+        Student("Sample Student 2", added_on=today),
+        Student("Sample Student 3", added_on=today),
+        Student("Sample Student 4", added_on=today),
+        Student("Sample Student 5", added_on=today),
+        Student("Sample Student 6", added_on=today),
     ]
     proj.subjects = [subject]
     proj.generate_sessions_for(subject, force=True)

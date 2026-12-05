@@ -161,9 +161,10 @@ class AttendanceApp(tk.Tk):
 
         Btn(top, "Export Excel", self._export_excel, "primary").pack(side="right")
         Btn(top, "Preview Excel", self._preview_excel, "secondary").pack(side="right", padx=(0, 8))
+        Btn(top, "Delete class", self._remove_subject, "danger", small=True).pack(side="right", padx=(0, 12))
         self.subject_var = tk.StringVar()
-        self.subject_combo = ttk.Combobox(top, textvariable=self.subject_var, state="readonly", width=32)
-        self.subject_combo.pack(side="right", padx=(0, 12))
+        self.subject_combo = ttk.Combobox(top, textvariable=self.subject_var, state="readonly", width=28)
+        self.subject_combo.pack(side="right", padx=(0, 8))
         self.subject_combo.bind("<<ComboboxSelected>>", lambda _e: self._set_subject(self.subject_combo.current()))
         label(top, "Class", 9, True, fg=C["muted"]).pack(side="right", padx=(0, 8))
 
@@ -299,10 +300,11 @@ class AttendanceApp(tk.Tk):
         stats.pack(fill="x", pady=(14, 0))
         self.att_info = label(stats, "", 10, True)
         self.att_info.pack(side="left")
-        self.pill_blank = Pill(stats, width=10)
-        self.pill_absent = Pill(stats, width=10)
+        self.pill_blank = Pill(stats, width=9)
+        self.pill_absent = Pill(stats, width=9)
+        self.pill_late = Pill(stats, width=9)
         self.pill_present = Pill(stats, width=10)
-        for p in (self.pill_blank, self.pill_absent, self.pill_present):
+        for p in (self.pill_blank, self.pill_absent, self.pill_late, self.pill_present):
             p.pack(side="right", padx=(6, 0))
 
         roster = Card(page, padx=0, pady=0)
@@ -322,10 +324,10 @@ class AttendanceApp(tk.Tk):
     def _att_columns(frame):
         frame.columnconfigure(0, minsize=56)
         frame.columnconfigure(1, weight=1)
-        frame.columnconfigure(2, minsize=220)
+        frame.columnconfigure(2, minsize=250)
         frame.columnconfigure(3, minsize=70)
-        frame.columnconfigure(4, minsize=130)
-        frame.columnconfigure(5, minsize=130)
+        frame.columnconfigure(4, minsize=125)
+        frame.columnconfigure(5, minsize=125)
 
     def _refresh_attendance(self):
         prefer, self._prefer_open = self._prefer_open, False
@@ -420,10 +422,12 @@ class AttendanceApp(tk.Tk):
             label(row, st.name, 11).grid(row=0, column=1, sticky="w", padx=6)
             seg = tk.Frame(row, bg=C["surface"])
             seg.grid(row=0, column=2, sticky="w", padx=6)
-            tp = Toggle(seg, "Present", lambda i=i: self._toggle(i, 1), "ok")
-            ta = Toggle(seg, "Absent", lambda i=i: self._toggle(i, 0), "risk")
+            tp = Toggle(seg, "Present", lambda i=i: self._toggle(i, 1), "ok", width=7)
+            tl = Toggle(seg, "Late", lambda i=i: self._toggle(i, 0.5), "mid", width=6)
+            ta = Toggle(seg, "Absent", lambda i=i: self._toggle(i, 0), "risk", width=7)
             tp.pack(side="left")
-            ta.pack(side="left", padx=(6, 0))
+            tl.pack(side="left", padx=(5, 0))
+            ta.pack(side="left", padx=(5, 0))
             pct = label(row, "—", 10, True, anchor="e")
             pct.grid(row=0, column=3, sticky="e", padx=(10, 6))
             meter = Meter(row, width=100)
@@ -431,17 +435,19 @@ class AttendanceApp(tk.Tk):
             pill = Pill(row)
             pill.grid(row=0, column=5, sticky="w", padx=6)
             tk.Frame(inner, bg=C["border"], height=1).pack(fill="x")
-            self._att_rows.append(dict(tp=tp, ta=ta, pct=pct, meter=meter, pill=pill))
+            self._att_rows.append(dict(tp=tp, tl=tl, ta=ta, pct=pct, meter=meter, pill=pill))
         self._paint_att()
 
     def _paint_att(self):
         sub, sess = self._current_subject(), self._current_session()
-        present = absent = blank = 0
+        present = late = absent = blank = 0
         for i, r in enumerate(self._att_rows):
             mark = sess.marks.get(i) if sess else None
             r["tp"].set_active(mark == 1)
+            r["tl"].set_active(mark == 0.5)
             r["ta"].set_active(mark == 0)
             present += mark == 1
+            late += mark == 0.5
             absent += mark == 0
             blank += mark is None
             stats = self.project.student_term_stats(sub, i)
@@ -462,6 +468,7 @@ class AttendanceApp(tk.Tk):
         else:
             self.att_info.configure(text="No session selected")
         self.pill_present.set(f"{present} present", "ok" if present else "none")
+        self.pill_late.set(f"{late} late", "mid" if late else "none")
         self.pill_absent.set(f"{absent} absent", "risk" if absent else "none")
         self.pill_blank.set(f"{blank} blank", "none")
 
@@ -612,21 +619,22 @@ class AttendanceApp(tk.Tk):
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
         self._section_head(left.body, "Subjects", "Pick one to manage its students",
                            lambda r: Btn(r, "+ New subject", self._add_subject, "primary", small=True).pack(side="right"))
-        self.subj_tree = self._tree(left.body, ("Subject", "Meets", "Time", "Students"), (170, 75, 110, 68), name_col=0)
+        self.subj_tree = self._tree(left.body, ("Subject", "Meets", "Time", "Students", "Added"), (150, 68, 98, 62, 84), name_col=0)
         self.subj_tree.column("Subject", anchor="w")
         self.subj_tree.bind("<<TreeviewSelect>>", self._on_subject_tree_select)
         self.subj_tree.bind("<Double-1>", lambda _e: self._edit_subject())
+        self.subj_tree.bind("<Delete>", lambda _e: self._remove_subject())
         bar = tk.Frame(left.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
         Btn(bar, "Edit", self._edit_subject).pack(side="left")
-        Btn(bar, "Remove", self._remove_subject, "danger").pack(side="left", padx=8)
+        Btn(bar, "Delete subject", self._remove_subject, "danger").pack(side="left", padx=8)
 
         right = Card(page)
         right.grid(row=0, column=1, sticky="nsew")
         self.stud_sub = self._section_head(
             right.body, "Students", " ",
             lambda r: Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"))
-        self.stud_tree = self._tree(right.body, ("#", "Name", "ID / Number"), (50, 260, 140))
+        self.stud_tree = self._tree(right.body, ("#", "Name", "ID / Number", "Added"), (44, 210, 110, 90))
         self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student())
         bar = tk.Frame(right.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
@@ -636,7 +644,8 @@ class AttendanceApp(tk.Tk):
 
     def _subject_summary(self, i: int, sub: Subject) -> tuple:
         name = sub.name + (f"  ·  {sub.section}" if sub.section else "")
-        return (name, "/".join(sub.meeting_days), sub.time_schedule or "—", len(sub.students))
+        added = sub.created_on.isoformat() if sub.created_on else "—"
+        return (name, "/".join(sub.meeting_days), sub.time_schedule or "—", len(sub.students), added)
 
     def _refresh_subject_tree(self):
         self.subj_tree.delete(*self.subj_tree.get_children())
@@ -681,7 +690,8 @@ class AttendanceApp(tk.Tk):
         if not sub:
             return
         for i, st in enumerate(sub.students):
-            self.stud_tree.insert("", tk.END, values=(i + 1, st.name, st.id or ""))
+            added = st.added_on.isoformat() if st.added_on else "—"
+            self.stud_tree.insert("", tk.END, values=(i + 1, st.name, st.id or "", added))
 
     def _after_roster_change(self):
         self._refresh_subject_tree_counts()
@@ -726,6 +736,7 @@ class AttendanceApp(tk.Tk):
             meeting_days=res["days"],
             start_time=res["start_time"],
             end_time=res["end_time"],
+            created_on=datetime.now().date(),
         )
         self.project.generate_sessions_for(sub, force=True)
         self.project.subjects.append(sub)
@@ -750,10 +761,16 @@ class AttendanceApp(tk.Tk):
 
     def _remove_subject(self):
         sub = self._current_subject()
-        if sub and messagebox.askyesno("Remove subject", f"Remove “{sub.name}” and all its attendance data?"):
-            del self.project.subjects[self.current_subject_idx]
-            self.current_subject_idx = max(0, self.current_subject_idx - 1)
+        if not sub:
+            messagebox.showinfo("No class selected", "There is no class subject to delete.")
+            return
+        if messagebox.askyesno("Delete subject", f"Delete “{sub.name}” and all its attendance data?"):
+            idx = min(self.current_subject_idx, len(self.project.subjects) - 1)
+            del self.project.subjects[idx]
+            self.current_subject_idx = max(0, idx - 1)
+            self._prefer_open = True
             self._refresh_all()
+            self.status.set(f"Deleted subject “{sub.name}”.")
 
     # ---- student dialogs
     def _student_form(self, st: Optional[Student] = None):
@@ -778,7 +795,7 @@ class AttendanceApp(tk.Tk):
             return
         res = self._student_form()
         if res:
-            sub.students.append(Student(name=res["name"], id=res["id"] or None))
+            sub.students.append(Student(name=res["name"], id=res["id"] or None, added_on=datetime.now().date()))
             self._after_roster_change()
             self.status.set(f"Added {res['name']}.")
 
@@ -820,10 +837,11 @@ class AttendanceApp(tk.Tk):
         if not path:
             return
         added = 0
+        today = datetime.now().date()
         with open(path, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
-                    sub.students.append(Student(name=line.strip()))
+                    sub.students.append(Student(name=line.strip(), added_on=today))
                     added += 1
         self._after_roster_change()
         self.status.set(f"Imported {added} students into {sub.name}.")

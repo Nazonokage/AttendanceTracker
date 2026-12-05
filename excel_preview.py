@@ -300,9 +300,15 @@ class ExcelPreviewDialog(tk.Toplevel):
                         tx, anchor = x1 - 5, "e"
                     else:
                         tx, anchor = x0 + 5, "w"
-                    # Truncate overly long unmerged cell text visually to stay inside cell bounds
+                    # Allow left-aligned unmerged text to spill across empty adjacent cells like Excel
+                    avail_w = box_w
+                    if horiz == "left" and (r, c) not in merged_origins:
+                        cc = c + 1
+                        while cc <= max_col and (r, cc) not in merged_covered and ws.cell(r, cc).value in (None, ""):
+                            avail_w += col_widths[cc - 1]
+                            cc += 1
                     display = txt
-                    approx_chars = max(3, int(box_w / 6.2))
+                    approx_chars = max(3, int(avail_w / 6.2))
                     if len(display) > approx_chars and (r, c) not in merged_origins:
                         display = display[: approx_chars - 1] + "…"
                     self.canvas.create_text(

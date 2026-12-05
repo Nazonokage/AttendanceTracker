@@ -48,7 +48,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
                     ("bullet", "Use the global Class picker in the top-right header to switch subjects anytime."),
                     ("bullet", "Rollbook automatically selects today's session (or nearest upcoming date) on load. Use ◀, ▶, the Session dropdown, or Today to move manually or snap back to today."),
                     ("bullet", "The subject's class time schedule and current term appear right below the Session picker."),
-                    ("bullet", "Click Present or Absent for each student. Click the active button again to clear it back to blank."),
+                    ("bullet", "Click Present (1), Late (0.5), or Absent (0) for each student. Click the active button again to clear it back to blank."),
                     ("bullet", "Use Mark all present for quick entry, then tap Absent only for missing students."),
                 ],
             ),
@@ -104,7 +104,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
             (
                 "Formulas used across Rollbook",
                 [
-                    ("code", "Term %           = present_in_term / sessions_held_in_term\nSemester %       = total_present / total_sessions_held\nAttendance Grade = Semester % × attendance_weight (default 0.10)"),
+                    ("code", "Term %           = earned_in_term / sessions_held_in_term   (Present=1, Late=0.5, Absent=0)\nSemester %       = total_earned / total_sessions_held\nAttendance Grade = Semester % × attendance_weight (default 0.10)"),
                     ("p", "Sessions are automatically grouped into the first Term whose 'Ends on' date is on or after the session date."),
                 ],
             ),
@@ -128,7 +128,8 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
                 "Subjects & meeting days",
                 [
                     ("bullet", "Click + New subject to create a class with its name, optional section, start/end class time, and meeting days."),
-                    ("bullet", "Double-click any subject or student row to edit it in place."),
+                    ("bullet", "Delete a class subject anytime with Delete class in the top header, Delete subject in Class list, or pressing Delete on a selected subject."),
+                    ("bullet", "Double-click any subject or student row to edit it in place. Subjects and students automatically record the date they were added."),
                     ("tip", "Editing meeting days regenerates future sessions while preserving existing attendance marks on matching dates."),
                 ],
             ),

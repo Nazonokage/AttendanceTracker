@@ -4,7 +4,7 @@ College-Attendance-Sheet-ICC-Updated.xlsx with flexible terms and formulas.
 """
 
 from __future__ import annotations
-from datetime import date
+from datetime import date, datetime
 from typing import Optional
 from openpyxl import Workbook
 from openpyxl.styles import (
@@ -126,7 +126,7 @@ def _write_settings(wb: Workbook, project: AttendanceProject):
     # SUBJECTS list
     sub_start = g + 3
     ws.cell(sub_start, 1, "SUBJECTS").font = SUBTITLE_FONT
-    headers = ["#", "Subject name", "Section / year", "Meeting day 1", "Meeting day 2", "Meeting day 3", "Class time"]
+    headers = ["#", "Subject name", "Section / year", "Meeting day 1", "Meeting day 2", "Meeting day 3", "Class time", "Date added"]
     for col, h in enumerate(headers, 1):
         cell = ws.cell(sub_start + 1, col, h)
         cell.fill = HEADER_FILL
@@ -144,6 +144,11 @@ def _write_settings(wb: Workbook, project: AttendanceProject):
             ws.cell(row, 4 + j).fill = YELLOW
         ws.cell(row, 7, sub.time_schedule).font = BLUE_INPUT
         ws.cell(row, 7).fill = YELLOW
+        dc = ws.cell(row, 8, sub.created_on if sub.created_on else "")
+        if sub.created_on:
+            dc.number_format = "YYYY-MM-DD"
+        dc.font = BLUE_INPUT
+        dc.fill = YELLOW
 
     # column widths
     ws.column_dimensions["A"].width = 32
@@ -152,6 +157,7 @@ def _write_settings(wb: Workbook, project: AttendanceProject):
     for col in range(4, 7):
         ws.column_dimensions[get_column_letter(col)].width = 14
     ws.column_dimensions["G"].width = 20
+    ws.column_dimensions["H"].width = 14
 
 
 def _write_no_class(wb: Workbook, project: AttendanceProject):
@@ -200,21 +206,25 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
     ws = wb.create_sheet("Overview")
     s = project.settings
 
-    ws["A1"] = "ATTENDANCE OVERVIEW - ALL SUBJECTS"
-    ws["A1"].font = TITLE_FONT
-    ws.merge_cells("A1:N1")
-
-    ws["A2"] = f"PROGRAM: {s.program}   |   INSTRUCTOR: {s.instructor}   |   {s.semester}"
-    ws["A2"].font = SUBTITLE_FONT
-    ws.merge_cells("A2:N2")
-
     headers = [
-        "#", "SUBJECT", "SECTION", "MEETS", "TIME", "STUDENTS",
+        "#", "SUBJECT", "SECTION", "MEETS", "TIME", "ADDED ON", "STUDENTS",
     ]
     # term columns
     for t in s.terms:
         headers.append(t.name)
     headers += ["SEMESTER AVG %", s.excellent_label, s.satisfactory_label, s.atrisk_label, "SESSIONS HELD"]
+
+    last_col_letter = get_column_letter(len(headers))
+    ws["A1"] = "ATTENDANCE OVERVIEW - ALL SUBJECTS"
+    ws["A1"].font = TITLE_FONT
+    ws.merge_cells(f"A1:{last_col_letter}1")
+
+    ws["A2"] = (
+        f"PROGRAM: {s.program}   |   INSTRUCTOR: {s.instructor}   |   {s.semester}"
+        f"   |   GENERATED: {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+    )
+    ws["A2"].font = SUBTITLE_FONT
+    ws.merge_cells(f"A2:{last_col_letter}2")
 
     for col, h in enumerate(headers, 1):
         cell = ws.cell(4, col, h)
@@ -236,6 +246,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
             sub.section,
             meets,
             sub.time_schedule or "—",
+            sub.created_on if sub.created_on else "—",
             len(sub.students),
         ]
         for t in s.terms:
@@ -251,9 +262,11 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
             cell.border = THIN
             cell.alignment = CENTER
             cell.font = NORMAL
+            if col == 6 and isinstance(val, date):
+                cell.number_format = "YYYY-MM-DD"
             # percent columns
-            term_start = 7
-            term_end = 6 + len(s.terms) + 1  # includes semester
+            term_start = 8
+            term_end = 7 + len(s.terms) + 1  # includes semester
             if term_start <= col <= term_end and isinstance(val, float):
                 cell.number_format = "0.0%"
 
@@ -265,7 +278,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
 
     # simple averages for term columns
     for col_offset, t in enumerate(s.terms):
-        col = 7 + col_offset
+        col = 8 + col_offset
         vals = []
         for sub in project.subjects:
             a = project.class_term_averages(sub).get(t.name)
@@ -279,7 +292,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
             cell.number_format = "0.0%"
 
     # semester avg
-    sem_col = 7 + len(s.terms)
+    sem_col = 8 + len(s.terms)
     vals = []
     for sub in project.subjects:
         a = project.class_term_averages(sub).get("SEMESTER")
@@ -295,6 +308,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
     for col in range(1, len(headers) + 1):
         ws.column_dimensions[get_column_letter(col)].width = 14
     ws.column_dimensions["B"].width = 38
+    ws.column_dimensions["E"].width = 20
 
 
 def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subject, index: int):
@@ -347,14 +361,26 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     ws["G3"].font = BLUE_INPUT
     ws["G3"].fill = YELLOW
 
-    ws["F4"] = "LEGEND"
-    ws["G4"] = "1 = PRESENT   0 = ABSENT   Blank = no class"
-    ws["G4"].font = Font(name="Arial", size=9)
+    ws["F4"] = "DATE ADDED"
+    ws["G4"] = subject.created_on if subject.created_on else "—"
+    if subject.created_on:
+        ws["G4"].number_format = "YYYY-MM-DD"
+    ws["G4"].font = BLUE_INPUT
+    ws["G4"].fill = YELLOW
+
+    ws["F5"] = "GENERATED ON"
+    ws["G5"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+    ws["G5"].font = Font(name="Arial", size=9)
+
+    ws["I2"] = "LEGEND"
+    ws["J2"] = "1 = PRESENT   0.5 = LATE   0 = ABSENT   Blank = no class"
+    ws["J2"].font = Font(name="Arial", size=9)
+    ws.merge_cells("J2:N2")
 
     # ---- Term summary header row ----
-    # Columns: No | Name | term%... | TOTAL PRESENT | SESSIONS HELD | SEMESTER % | ATT GRADE | STATUS | then session columns
+    # Columns: No | Name | Date Added | term%... | TOTAL PRESENT | SESSIONS HELD | SEMESTER % | ATT GRADE | STATUS | then session columns
     term_names = [t.name for t in s.terms]
-    summary_headers = ["No.", "NAME OF STUDENTS"] + term_names + [
+    summary_headers = ["No.", "NAME OF STUDENTS", "DATE ADDED"] + term_names + [
         "TOTAL PRESENT", "SESSIONS HELD", "SEMESTER %",
         f"ATTENDANCE GRADE (out of {s.attendance_weight*100:.0f}%)", "STATUS"
     ]
@@ -420,9 +446,19 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         name_cell.font = BLUE_INPUT
         name_cell.fill = YELLOW
 
+        added_cell = ws.cell(row, 3, student.added_on if student.added_on else "—")
+        added_cell.border = THIN
+        added_cell.alignment = CENTER
+        if student.added_on:
+            added_cell.number_format = "YYYY-MM-DD"
+            added_cell.font = BLUE_INPUT
+            added_cell.fill = YELLOW
+        else:
+            added_cell.font = NORMAL
+
         # term %
         for ti, t in enumerate(s.terms):
-            col = 3 + ti
+            col = 4 + ti
             pct = stats["terms"][t.name]["pct"]
             cell = ws.cell(row, col, pct if pct is not None else "")
             cell.border = THIN
@@ -431,7 +467,7 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
                 cell.number_format = "0.0%"
 
         # totals
-        col = 3 + len(s.terms)
+        col = 4 + len(s.terms)
         ws.cell(row, col, stats["total_present"]).border = THIN
         ws.cell(row, col).alignment = CENTER
         col += 1
@@ -469,7 +505,10 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
             cell.border = THIN
             cell.alignment = CENTER
             cell.font = BLUE_INPUT
-            if mark is not None:
+            if mark == 0.5:
+                cell.number_format = "0.0"
+                cell.fill = PatternFill("solid", fgColor="FFEB9C")
+            elif mark is not None:
                 cell.fill = YELLOW
 
     # Class average row
@@ -477,7 +516,7 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     ws.cell(avg_row, 2, "CLASS AVERAGE").font = Font(name="Arial", bold=True)
     avgs = project.class_term_averages(subject)
     for ti, t in enumerate(s.terms):
-        col = 3 + ti
+        col = 4 + ti
         pct = avgs.get(t.name)
         cell = ws.cell(avg_row, col, pct if pct is not None else "")
         cell.font = Font(name="Arial", bold=True)
@@ -485,7 +524,7 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         cell.alignment = CENTER
         if pct is not None:
             cell.number_format = "0.0%"
-    sem_col = 3 + len(s.terms) + 2  # SEMESTER %
+    sem_col = 4 + len(s.terms) + 2  # SEMESTER %
     pct = avgs.get("SEMESTER")
     cell = ws.cell(avg_row, sem_col, pct if pct is not None else "")
     cell.font = Font(name="Arial", bold=True)
@@ -497,13 +536,15 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     # Column widths
     ws.column_dimensions["A"].width = 6
     ws.column_dimensions["B"].width = 28
-    for col in range(3, first_session_col):
-        ws.column_dimensions[get_column_letter(col)].width = 12
+    ws.column_dimensions["C"].width = 13
+    for col in range(4, first_session_col):
+        w = 19 if col == first_session_col - 2 else 14
+        ws.column_dimensions[get_column_letter(col)].width = w
     for col in range(first_session_col, first_session_col + len(subject.sessions)):
-        ws.column_dimensions[get_column_letter(col)].width = 5
+        ws.column_dimensions[get_column_letter(col)].width = 12
 
-    # freeze panes: freeze name column and header
-    ws.freeze_panes = "C11"
+    # freeze panes: freeze No., Name, Date Added and header rows
+    ws.freeze_panes = "D11"
 
 
 def build_workbook(project: AttendanceProject) -> Workbook:
