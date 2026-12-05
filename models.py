@@ -1,0 +1,540 @@
+"""
+Data models for the flexible Attendance & Performance Tracker.
+Core focus: term-based attendance percentages, status bands, and flexible scheduling.
+"""
+
+from __future__ import annotations
+from dataclasses import dataclass, field, asdict
+from datetime import date, datetime, timedelta
+from typing import List, Dict, Optional, Any
+import json
+from copy import deepcopy
+
+
+def _parse_date(value) -> Optional[date]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, date):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, str):
+        for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y"):
+            try:
+                return datetime.strptime(value.strip(), fmt).date()
+            except ValueError:
+                continue
+    return None
+
+
+def _date_str(d: Optional[date]) -> str:
+    return d.isoformat() if d else ""
+
+
+@dataclass
+class Term:
+    name: str
+    ends_on: date  # inclusive end date
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "ends_on": _date_str(self.ends_on)}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Term":
+        return cls(name=data["name"], ends_on=_parse_date(data["ends_on"]))
+
+
+@dataclass
+class NoClassRange:
+    from_date: date
+    to_date: Optional[date] = None  # None = single day
+    reason: str = ""
+
+    def contains(self, d: date) -> bool:
+        end = self.to_date or self.from_date
+        return self.from_date <= d <= end
+
+    def to_dict(self) -> dict:
+        return {
+            "from_date": _date_str(self.from_date),
+            "to_date": _date_str(self.to_date),
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "NoClassRange":
+        return cls(
+            from_date=_parse_date(data["from_date"]),
+            to_date=_parse_date(data.get("to_date")),
+            reason=data.get("reason", ""),
+        )
+
+
+@dataclass
+class Student:
+    name: str
+    id: Optional[str] = None  # optional student number
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "id": self.id}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Student":
+        return cls(name=data["name"], id=data.get("id"))
+
+
+@dataclass
+class Session:
+    """One class meeting column."""
+    date: date
+    day_name: str = ""  # e.g. Tue
+    term_name: str = ""
+    held: bool = False  # True once any mark is recorded
+    # marks: student_index -> 1 (present), 0 (absent), None (blank)
+    marks: Dict[int, Optional[int]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "date": _date_str(self.date),
+            "day_name": self.day_name,
+            "term_name": self.term_name,
+            "held": self.held,
+            "marks": {str(k): v for k, v in self.marks.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Session":
+        marks = {int(k): v for k, v in data.get("marks", {}).items()}
+        return cls(
+            date=_parse_date(data["date"]),
+            day_name=data.get("day_name", ""),
+            term_name=data.get("term_name", ""),
+            held=data.get("held", False),
+            marks=marks,
+        )
+
+
+@dataclass
+class Subject:
+    name: str
+    section: str = ""
+    meeting_days: List[str] = field(default_factory=lambda: ["Mon", "Wed"])  # up to 3
+    start_time: str = ""
+    end_time: str = ""
+    students: List[Student] = field(default_factory=list)
+    sessions: List[Session] = field(default_factory=list)
+    # seating: list of rows, each row is list of student indices or None
+    seating_rows: int = 5
+    seating_cols: int = 6
+    seating: List[List[Optional[int]]] = field(default_factory=list)
+    seating_pinned: List[List[bool]] = field(default_factory=list)
+    seating_history: List[Dict[str, str]] = field(default_factory=list)
+
+    @property
+    def time_schedule(self) -> str:
+        s, e = self.start_time.strip(), self.end_time.strip()
+        if s and e:
+            return f"{s} – {e}"
+        return s or e
+
+    def ensure_seating(self):
+        rows = max(1, int(self.seating_rows or 5))
+        cols = max(1, int(self.seating_cols or 6))
+        self.seating_rows, self.seating_cols = rows, cols
+        if not self.seating:
+            self.seating = [[None] * cols for _ in range(rows)]
+        else:
+            # Normalize dimensions without wiping valid existing assignments
+            normalized: List[List[Optional[int]]] = []
+            seen: set[int] = set()
+            n_students = len(self.students)
+            for r in range(rows):
+                src = self.seating[r] if r < len(self.seating) else []
+                new_row: List[Optional[int]] = []
+                for c in range(cols):
+                    val = src[c] if c < len(src) else None
+                    if isinstance(val, int) and 0 <= val < n_students and val not in seen:
+                        seen.add(val)
+                        new_row.append(val)
+                    else:
+                        new_row.append(None)
+                normalized.append(new_row)
+            self.seating = normalized
+
+        pinned_norm: List[List[bool]] = []
+        for r in range(rows):
+            src_p = self.seating_pinned[r] if r < len(self.seating_pinned) else []
+            p_row: List[bool] = []
+            for c in range(cols):
+                is_p = bool(src_p[c]) if c < len(src_p) else False
+                p_row.append(is_p and self.seating[r][c] is not None)
+            pinned_norm.append(p_row)
+        self.seating_pinned = pinned_norm
+
+    def seat_for_student(self, student_idx: int) -> Optional[tuple[int, int]]:
+        """Return (row, col) for a seated student, or None if unassigned."""
+        self.ensure_seating()
+        for r, row in enumerate(self.seating):
+            for c, val in enumerate(row):
+                if val == student_idx:
+                    return (r, c)
+        return None
+
+    def unassigned_students(self) -> List[int]:
+        """Return indices of students who do not currently have a seat."""
+        self.ensure_seating()
+        seated = {v for row in self.seating for v in row if v is not None}
+        return [i for i in range(len(self.students)) if i not in seated]
+
+    def record_seating_event(self, event: str, limit: int = 120) -> None:
+        """Append a timestamped seating activity entry, keeping the latest `limit` items."""
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.seating_history.insert(0, {"ts": stamp, "event": event})
+        if len(self.seating_history) > limit:
+            del self.seating_history[limit:]
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "section": self.section,
+            "meeting_days": self.meeting_days,
+            "start_time": self.start_time,
+            "end_time": self.end_time,
+            "students": [s.to_dict() for s in self.students],
+            "sessions": [s.to_dict() for s in self.sessions],
+            "seating_rows": self.seating_rows,
+            "seating_cols": self.seating_cols,
+            "seating": self.seating,
+            "seating_pinned": self.seating_pinned,
+            "seating_history": self.seating_history,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Subject":
+        sub = cls(
+            name=data["name"],
+            section=data.get("section", ""),
+            meeting_days=data.get("meeting_days", ["Mon", "Wed"]),
+            start_time=data.get("start_time", ""),
+            end_time=data.get("end_time", ""),
+            students=[Student.from_dict(s) for s in data.get("students", [])],
+            sessions=[Session.from_dict(s) for s in data.get("sessions", [])],
+            seating_rows=data.get("seating_rows", 5),
+            seating_cols=data.get("seating_cols", 6),
+            seating=data.get("seating", []),
+            seating_pinned=data.get("seating_pinned", []),
+            seating_history=list(data.get("seating_history", [])),
+        )
+        sub.ensure_seating()
+        return sub
+
+
+def _default_semester_label(ref: Optional[date] = None) -> str:
+    d = ref or datetime.now().date()
+    if d.month >= 6:
+        return f"1st Semester, A.Y. {d.year}-{d.year + 1}"
+    return f"2nd Semester, A.Y. {d.year - 1}-{d.year}"
+
+
+@dataclass
+class Settings:
+    program: str = "BSIT"
+    instructor: str = "Instructor Name"
+    semester: str = field(default_factory=_default_semester_label)
+    classes_start: date = field(default_factory=lambda: datetime.now().date())
+    terms: List[Term] = field(default_factory=list)
+    excellent_threshold: float = 0.90
+    satisfactory_threshold: float = 0.60
+    excellent_label: str = "Excellent"
+    satisfactory_label: str = "Satisfactory"
+    atrisk_label: str = "At Risk"
+    attendance_weight: float = 0.10  # out of 1.0 (10%)
+    max_sessions: int = 60
+    max_students: int = 50
+
+    def __post_init__(self):
+        if not self.terms:
+            base = self.classes_start or datetime.now().date()
+            self.terms = [
+                Term("PRELIM", base + timedelta(days=45)),
+                Term("MIDTERM", base + timedelta(days=90)),
+                Term("PREFINAL", base + timedelta(days=125)),
+                Term("FINAL", base + timedelta(days=160)),
+            ]
+
+    def term_for_date(self, d: date) -> Optional[str]:
+        """Assign session to the first term whose end date is on or after the session date."""
+        for t in sorted(self.terms, key=lambda x: x.ends_on):
+            if d <= t.ends_on:
+                return t.name
+        return self.terms[-1].name if self.terms else None
+
+    def status_for(self, pct: Optional[float]) -> str:
+        if pct is None:
+            return ""
+        if pct >= self.excellent_threshold:
+            return self.excellent_label
+        if pct >= self.satisfactory_threshold:
+            return self.satisfactory_label
+        return self.atrisk_label
+
+    def to_dict(self) -> dict:
+        return {
+            "program": self.program,
+            "instructor": self.instructor,
+            "semester": self.semester,
+            "classes_start": _date_str(self.classes_start),
+            "terms": [t.to_dict() for t in self.terms],
+            "excellent_threshold": self.excellent_threshold,
+            "satisfactory_threshold": self.satisfactory_threshold,
+            "excellent_label": self.excellent_label,
+            "satisfactory_label": self.satisfactory_label,
+            "atrisk_label": self.atrisk_label,
+            "attendance_weight": self.attendance_weight,
+            "max_sessions": self.max_sessions,
+            "max_students": self.max_students,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Settings":
+        today = datetime.now().date()
+        s = cls(
+            program=data.get("program", "BSIT"),
+            instructor=data.get("instructor", "Instructor Name"),
+            semester=data.get("semester") or _default_semester_label(today),
+            classes_start=_parse_date(data.get("classes_start")) or today,
+            excellent_threshold=float(data.get("excellent_threshold", 0.90)),
+            satisfactory_threshold=float(data.get("satisfactory_threshold", 0.60)),
+            excellent_label=data.get("excellent_label", "Excellent"),
+            satisfactory_label=data.get("satisfactory_label", "Satisfactory"),
+            atrisk_label=data.get("atrisk_label", "At Risk"),
+            attendance_weight=float(data.get("attendance_weight", 0.10)),
+            max_sessions=int(data.get("max_sessions", 60)),
+            max_students=int(data.get("max_students", 50)),
+        )
+        if data.get("terms"):
+            s.terms = [Term.from_dict(t) for t in data["terms"]]
+        return s
+
+
+@dataclass
+class AttendanceProject:
+    settings: Settings = field(default_factory=Settings)
+    no_class_dates: List[NoClassRange] = field(default_factory=list)
+    subjects: List[Subject] = field(default_factory=list)
+
+    # ---------- schedule generation ----------
+    def is_no_class(self, d: date) -> bool:
+        return any(r.contains(d) for r in self.no_class_dates)
+
+    def generate_sessions_for(self, subject: Subject, force: bool = False) -> None:
+        """
+        Build session list from classes_start onward using meeting_days,
+        skipping no-class ranges. Existing marks are preserved by date when possible.
+        """
+        if subject.sessions and not force:
+            return
+
+        # preserve existing marks by date
+        old_marks: Dict[date, Dict[int, Optional[int]]] = {}
+        for sess in subject.sessions:
+            old_marks[sess.date] = dict(sess.marks)
+
+        day_map = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4, "Sat": 5, "Sun": 6}
+        wanted = set()
+        for dname in subject.meeting_days:
+            if dname in day_map:
+                wanted.add(day_map[dname])
+
+        sessions: List[Session] = []
+        current = self.settings.classes_start
+        # look ahead enough days to fill max_sessions
+        end_limit = current + timedelta(days=400)
+        while len(sessions) < self.settings.max_sessions and current <= end_limit:
+            if current.weekday() in wanted and not self.is_no_class(current):
+                term = self.settings.term_for_date(current) or ""
+                day_name = current.strftime("%a")
+                marks = old_marks.get(current, {})
+                held = any(v is not None for v in marks.values())
+                sessions.append(
+                    Session(
+                        date=current,
+                        day_name=day_name,
+                        term_name=term,
+                        held=held,
+                        marks=marks,
+                    )
+                )
+            current += timedelta(days=1)
+
+        subject.sessions = sessions
+
+    def regenerate_all_schedules(self, force: bool = True) -> None:
+        for sub in self.subjects:
+            self.generate_sessions_for(sub, force=force)
+
+    # ---------- performance calculations (the primary feature) ----------
+    def student_term_stats(self, subject: Subject, student_idx: int) -> Dict[str, Any]:
+        """
+        Returns:
+          {
+            "terms": {term_name: {"present": n, "held": n, "pct": float|None}},
+            "total_present": int,
+            "total_held": int,
+            "semester_pct": float|None,
+            "attendance_grade": float|None,  # out of weight (e.g. 0.1)
+            "status": str
+          }
+        """
+        term_stats: Dict[str, Dict[str, Any]] = {
+            t.name: {"present": 0, "held": 0, "pct": None} for t in self.settings.terms
+        }
+        total_present = 0
+        total_held = 0
+
+        for sess in subject.sessions:
+            mark = sess.marks.get(student_idx)
+            # a session is "held" if the class marked it held OR this student has a mark
+            is_held = sess.held or mark is not None
+            if not is_held:
+                continue
+            total_held += 1
+            present = 1 if mark == 1 else 0
+            total_present += present
+
+            tname = sess.term_name or self.settings.term_for_date(sess.date)
+            if tname and tname in term_stats:
+                term_stats[tname]["held"] += 1
+                term_stats[tname]["present"] += present
+
+        for tname, st in term_stats.items():
+            if st["held"] > 0:
+                st["pct"] = st["present"] / st["held"]
+            else:
+                st["pct"] = None
+
+        semester_pct = (total_present / total_held) if total_held > 0 else None
+        grade = (
+            semester_pct * self.settings.attendance_weight
+            if semester_pct is not None
+            else None
+        )
+        status = self.settings.status_for(semester_pct)
+
+        return {
+            "terms": term_stats,
+            "total_present": total_present,
+            "total_held": total_held,
+            "semester_pct": semester_pct,
+            "attendance_grade": grade,
+            "status": status,
+        }
+
+    def class_term_averages(self, subject: Subject) -> Dict[str, Optional[float]]:
+        """Average of student term % for each term (only students with data)."""
+        if not subject.students:
+            return {t.name: None for t in self.settings.terms}
+
+        sums: Dict[str, float] = {t.name: 0.0 for t in self.settings.terms}
+        counts: Dict[str, int] = {t.name: 0 for t in self.settings.terms}
+        sem_sum = 0.0
+        sem_count = 0
+
+        for i in range(len(subject.students)):
+            stats = self.student_term_stats(subject, i)
+            for tname, st in stats["terms"].items():
+                if st["pct"] is not None:
+                    sums[tname] += st["pct"]
+                    counts[tname] += 1
+            if stats["semester_pct"] is not None:
+                sem_sum += stats["semester_pct"]
+                sem_count += 1
+
+        result = {
+            t: (sums[t] / counts[t] if counts[t] else None) for t in sums
+        }
+        result["SEMESTER"] = (sem_sum / sem_count) if sem_count else None
+        return result
+
+    def status_counts(self, subject: Subject) -> Dict[str, int]:
+        counts = {
+            self.settings.excellent_label: 0,
+            self.settings.satisfactory_label: 0,
+            self.settings.atrisk_label: 0,
+        }
+        for i in range(len(subject.students)):
+            st = self.student_term_stats(subject, i)
+            if st["status"] in counts:
+                counts[st["status"]] += 1
+        return counts
+
+    def sessions_held_count(self, subject: Subject) -> int:
+        return sum(1 for s in subject.sessions if s.held or any(v is not None for v in s.marks.values()))
+
+    # ---------- persistence ----------
+    def to_dict(self) -> dict:
+        return {
+            "settings": self.settings.to_dict(),
+            "no_class_dates": [r.to_dict() for r in self.no_class_dates],
+            "subjects": [s.to_dict() for s in self.subjects],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "AttendanceProject":
+        return cls(
+            settings=Settings.from_dict(data.get("settings", {})),
+            no_class_dates=[NoClassRange.from_dict(r) for r in data.get("no_class_dates", [])],
+            subjects=[Subject.from_dict(s) for s in data.get("subjects", [])],
+        )
+
+    def save_json(self, path: str) -> None:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.to_dict(), f, indent=2)
+
+    @classmethod
+    def load_json(cls, path: str) -> "AttendanceProject":
+        with open(path, "r", encoding="utf-8") as f:
+            return cls.from_dict(json.load(f))
+
+
+    def to_json_str(self) -> str:
+        return json.dumps(self.to_dict())
+
+    @classmethod
+    def from_json_str(cls, payload: str) -> "AttendanceProject":
+        return cls.from_dict(json.loads(payload))
+
+
+def default_project() -> AttendanceProject:
+    """First launch: one class with a sample roster starting from today's date."""
+    today = datetime.now().date()
+    proj = AttendanceProject()
+    proj.no_class_dates = [
+        NoClassRange(today + timedelta(days=21), today + timedelta(days=23), "Sample school break – edit or remove")
+    ]
+    subject = Subject(
+        name="Data Communication and Networking 1",
+        section="BSIT",
+        meeting_days=["Tue", "Thu", today.strftime("%a")],
+        start_time="09:00 AM",
+        end_time="10:30 AM",
+    )
+    # Deduplicate meeting_days while keeping order
+    subject.meeting_days = list(dict.fromkeys(subject.meeting_days))
+    subject.students = [
+        Student("Sample Student 1"),
+        Student("Sample Student 2"),
+        Student("Sample Student 3"),
+        Student("Sample Student 4"),
+        Student("Sample Student 5"),
+        Student("Sample Student 6"),
+    ]
+    proj.subjects = [subject]
+    proj.generate_sessions_for(subject, force=True)
+    # First meeting already marked so term % is visible on first open.
+    if subject.sessions:
+        session = subject.sessions[0]
+        for index in range(len(subject.students)):
+            session.marks[index] = 0 if index == 2 else 1
+        session.held = True
+    return proj

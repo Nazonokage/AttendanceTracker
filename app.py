@@ -1,0 +1,1855 @@
+#!/usr/bin/env python3
+"""
+Rollbook – College Attendance & Performance Tracker
+Configurable terms -> per-term % -> semester % -> status bands.
+"""
+
+from __future__ import annotations
+
+import random
+import sys
+import tkinter as tk
+import traceback
+from datetime import datetime
+from tkinter import ttk, messagebox, filedialog
+from typing import Dict, List, Optional, Tuple
+
+from excel_export import export_to_excel
+from excel_preview import ExcelPreviewDialog
+from guide import GuideDialog
+from models import (
+    AttendanceProject, NoClassRange, Student, Subject, Term, default_project,
+)
+from storage import load_project, save_project
+from ui_kit import (
+    C, DAYS, Btn, Card, Meter, Pill, ScrollFrame, Toggle,
+    apply_theme, ask_form, font, label,
+)
+
+NAV = [
+    ("attendance", "Attendance", "✓", "Mark today's roll"),
+    ("overview", "Overview", "◐", "Class averages and student standing"),
+    ("classlist", "Class list", "≡", "Subjects and their students"),
+    ("holidays", "Holidays", "★", "Dates skipped when scheduling"),
+    ("seating", "Seating", "▦", "Seating arrangement & randomizer"),
+    ("settings", "Settings", "⚙", "Terms, thresholds and grading"),
+]
+
+
+TONE_FG = {"risk": "#B91C1C", "ok": "#15803D", "mid": "#B45309"}
+
+
+class AttendanceApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        apply_theme(self)
+        self.title("Rollbook · Attendance & Performance")
+        self.geometry("1280x800")
+        self.minsize(1060, 660)
+
+        self.project = load_project()
+        self.current_subject_idx = 0
+        self.json_path: Optional[str] = None
+        self._loading = True
+        self._prefer_open = True
+        self._att_rows: List[dict] = []
+        self.current_page = "attendance"
+        self._guide_win: Optional[GuideDialog] = None
+        self._preview_win: Optional[ExcelPreviewDialog] = None
+        self._seat_flipped = False
+        self._swap_active = False
+        self._swap_source: Optional[Tuple[int, int]] = None
+        self._pending_student_idx: Optional[int] = None
+        self._highlighted_seat: Optional[Tuple[int, int]] = None
+        self._seat_side_tab = "roster"
+
+        self.status = tk.StringVar(value="Ready")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._build_menu()
+        self._build_shell()
+        self._build_pages()
+        self.bind_all("<F1>", self._on_f1)
+        self.bind("<Escape>", self._on_escape_main)
+        self._refresh_all()
+        self._loading = False
+        self._persist()
+        self._open_daily_view()
+
+    # ================================================================ shell
+    def _build_menu(self):
+        menubar = tk.Menu(self)
+        file_m = tk.Menu(menubar, tearoff=0)
+        file_m.add_command(label="New Project", command=self._new_project)
+        file_m.add_command(label="Open JSON…", command=self._open_json)
+        file_m.add_command(label="Save JSON", command=self._save_json)
+        file_m.add_command(label="Save JSON As…", command=self._save_json_as)
+        file_m.add_separator()
+        file_m.add_command(label="Preview Excel…", command=self._preview_excel)
+        file_m.add_command(label="Export Excel…", command=self._export_excel)
+        file_m.add_separator()
+        file_m.add_command(label="Quit", command=self._on_close)
+        menubar.add_cascade(label="File", menu=file_m)
+        tools_m = tk.Menu(menubar, tearoff=0)
+        tools_m.add_command(label="Regenerate all schedules", command=self._regen_schedules)
+        menubar.add_cascade(label="Tools", menu=tools_m)
+        help_m = tk.Menu(menubar, tearoff=0)
+        help_m.add_command(label="User Guide (F1)", command=lambda: self._open_guide(self.current_page))
+        help_m.add_command(label="Seating Randomizer Guide", command=lambda: self._open_guide("seating"))
+        help_m.add_command(label="Keyboard Shortcuts", command=lambda: self._open_guide("shortcuts"))
+        help_m.add_separator()
+        help_m.add_command(label="How terms work", command=self._show_about)
+        menubar.add_cascade(label="Help", menu=help_m)
+        self.config(menu=menubar)
+
+    def _build_shell(self):
+        self.columnconfigure(1, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        # ---- sidebar
+        side = tk.Frame(self, bg=C["side"], width=232)
+        side.grid(row=0, column=0, sticky="ns")
+        side.pack_propagate(False)
+        brand = tk.Frame(side, bg=C["side"])
+        brand.pack(fill="x", padx=22, pady=(26, 22))
+        label(brand, "Rollbook", 18, True, fg="white").pack(anchor="w")
+        label(brand, "Attendance & performance", 9, fg=C["side_text"]).pack(anchor="w", pady=(2, 0))
+
+        self._nav: Dict[str, dict] = {}
+        for key, text, icon, _sub in NAV:
+            row = tk.Frame(side, bg=C["side"], cursor="hand2")
+            row.pack(fill="x", padx=12, pady=1)
+            bar = tk.Frame(row, bg=C["side"], width=3)
+            bar.pack(side="left", fill="y")
+            ic = label(row, icon, 11, fg=C["side_text"], width=3, anchor="center", cursor="hand2")
+            ic.pack(side="left", pady=10)
+            tx = label(row, text, 10, True, fg=C["side_text"], cursor="hand2")
+            tx.pack(side="left", fill="x", expand=True)
+            for w in (row, ic, tx, bar):
+                w.bind("<Button-1>", lambda _e, k=key: self.show_page(k))
+                w.bind("<Enter>", lambda _e, k=key: self._paint_nav(hover=k))
+                w.bind("<Leave>", lambda _e: self._paint_nav())
+            self._nav[key] = dict(row=row, bar=bar, ic=ic, tx=tx)
+
+        self.side_info = label(side, "", 9, fg=C["side_text"], justify="left", wraplength=190)
+        self.side_info.pack(side="bottom", fill="x", padx=22, pady=(10, 20))
+        guide_row = tk.Frame(side, bg=C["side_hover"], cursor="hand2")
+        guide_row.pack(side="bottom", fill="x", padx=14, pady=(0, 12))
+        g_ic = label(guide_row, "?", 10, True, fg="#A5B4FC", width=3, anchor="center", cursor="hand2")
+        g_ic.pack(side="left", pady=8)
+        g_tx = label(guide_row, "User Guide", 10, True, fg="white", cursor="hand2")
+        g_tx.pack(side="left", fill="x", expand=True)
+        g_key = label(guide_row, "F1", 8, True, fg=C["side_text"], cursor="hand2")
+        g_key.pack(side="right", padx=10)
+        for w in (guide_row, g_ic, g_tx, g_key):
+            w.bind("<Button-1>", lambda _e: self._open_guide(self.current_page))
+        tk.Frame(side, bg="#233047", height=1).pack(side="bottom", fill="x", padx=22, pady=(0, 10))
+
+        # ---- main column
+        main = tk.Frame(self, bg=C["bg"])
+        main.grid(row=0, column=1, sticky="nsew")
+        main.columnconfigure(0, weight=1)
+        main.rowconfigure(1, weight=1)
+
+        top = tk.Frame(main, bg=C["bg"])
+        top.grid(row=0, column=0, sticky="ew", padx=32, pady=(26, 14))
+        titles = tk.Frame(top, bg=C["bg"])
+        titles.pack(side="left")
+        self.page_title = label(titles, "", 21, True)
+        self.page_title.pack(anchor="w")
+        self.page_sub = label(titles, "", 10, fg=C["muted"])
+        self.page_sub.pack(anchor="w", pady=(2, 0))
+
+        Btn(top, "Export Excel", self._export_excel, "primary").pack(side="right")
+        Btn(top, "Preview Excel", self._preview_excel, "secondary").pack(side="right", padx=(0, 8))
+        self.subject_var = tk.StringVar()
+        self.subject_combo = ttk.Combobox(top, textvariable=self.subject_var, state="readonly", width=32)
+        self.subject_combo.pack(side="right", padx=(0, 12))
+        self.subject_combo.bind("<<ComboboxSelected>>", lambda _e: self._set_subject(self.subject_combo.current()))
+        label(top, "Class", 9, True, fg=C["muted"]).pack(side="right", padx=(0, 8))
+
+        self.pages_host = tk.Frame(main, bg=C["bg"])
+        self.pages_host.grid(row=1, column=0, sticky="nsew", padx=32)
+        self.pages_host.rowconfigure(0, weight=1)
+        self.pages_host.columnconfigure(0, weight=1)
+
+        foot = tk.Frame(main, bg=C["bg"])
+        foot.grid(row=2, column=0, sticky="ew", padx=32, pady=(8, 12))
+        tk.Label(foot, text="●", fg="#22C55E", bg=C["bg"], font=font(8)).pack(side="left")
+        tk.Label(foot, textvariable=self.status, fg=C["muted"], bg=C["bg"], font=font(9)).pack(side="left", padx=6)
+        f1_hint = tk.Label(foot, text="F1 · User Guide", fg=C["primary"], bg=C["bg"],
+                           font=font(9, True), cursor="hand2")
+        f1_hint.pack(side="right")
+        f1_hint.bind("<Button-1>", lambda _e: self._open_guide(self.current_page))
+
+    def _paint_nav(self, hover: Optional[str] = None):
+        for key, w in self._nav.items():
+            active = key == self.current_page
+            bg = C["side_active"] if active else (C["side_hover"] if key == hover else C["side"])
+            fg = "white" if active else C["side_text"]
+            w["row"].configure(bg=bg)
+            w["ic"].configure(bg=bg, fg=C["primary_soft"] if active else fg)
+            w["tx"].configure(bg=bg, fg=fg)
+            w["bar"].configure(bg="#818CF8" if active else bg)
+
+    def _build_pages(self):
+        self.pages: Dict[str, tk.Frame] = {}
+        for key, *_ in NAV:
+            f = tk.Frame(self.pages_host, bg=C["bg"])
+            f.grid(row=0, column=0, sticky="nsew")
+            self.pages[key] = f
+        self._build_attendance_page(self.pages["attendance"])
+        self._build_overview_page(self.pages["overview"])
+        self._build_classlist_page(self.pages["classlist"])
+        self._build_holidays_page(self.pages["holidays"])
+        self._build_seating_page(self.pages["seating"])
+        self._build_settings_page(self.pages["settings"])
+
+    def show_page(self, key: str):
+        self.current_page = key
+        self.pages[key].tkraise()
+        meta = next(n for n in NAV if n[0] == key)
+        self.page_title.configure(text=meta[1])
+        self.page_sub.configure(text=meta[3])
+        self._paint_nav()
+        if key == "overview":
+            self._refresh_overview()
+        elif key == "seating":
+            self._refresh_seating()
+
+    # ---------------------------------------------------------------- helpers
+    def _tone(self, status: str) -> str:
+        s = self.project.settings
+        if status == s.excellent_label:
+            return "ok"
+        if status == s.satisfactory_label:
+            return "mid"
+        if status == s.atrisk_label:
+            return "risk"
+        return "none"
+
+    def _current_subject(self) -> Optional[Subject]:
+        if not self.project.subjects:
+            return None
+        idx = min(self.current_subject_idx, len(self.project.subjects) - 1)
+        return self.project.subjects[idx]
+
+    def _persist(self) -> None:
+        if not getattr(self, "_loading", False):
+            save_project(self.project)
+
+    def _on_close(self) -> None:
+        self._persist()
+        self.destroy()
+
+    def _tree(self, parent, columns, widths, height=None, name_col=1):
+        """Styled Treeview + scrollbar inside `parent`; returns the tree."""
+        wrap = tk.Frame(parent, bg=C["surface"])
+        wrap.pack(fill="both", expand=True)
+        kw = {"height": height} if height else {}
+        tree = ttk.Treeview(wrap, columns=columns, show="headings", selectmode="browse", **kw)
+        vsb = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=vsb.set)
+        for i, col in enumerate(columns):
+            tree.heading(col, text=col, anchor="w" if i == name_col else "center")
+            tree.column(col, width=widths[i], anchor="w" if i == name_col else "center",
+                        stretch=(i == name_col), minwidth=110 if i == name_col else 50)
+        vsb.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True)
+        return tree
+
+    def _section_head(self, parent, title, sub="", right=None):
+        row = tk.Frame(parent, bg=parent.cget("bg"))
+        row.pack(fill="x", pady=(0, 12))
+        box = tk.Frame(row, bg=parent.cget("bg"))
+        box.pack(side="left")
+        label(box, title, 12, True).pack(anchor="w")
+        sub_lbl = None
+        if sub:
+            sub_lbl = label(box, sub, 9, fg=C["muted"])
+            sub_lbl.pack(anchor="w")
+        if right:
+            right(row)
+        return sub_lbl
+
+    def _empty(self, parent, text, action_text=None, action=None):
+        box = tk.Frame(parent, bg=C["surface"])
+        box.pack(expand=True, pady=60)
+        label(box, text, 11, fg=C["muted"], anchor="center").pack()
+        if action:
+            Btn(box, action_text, action, "primary").pack(pady=(14, 0))
+
+    # ================================================================ ATTENDANCE
+    def _build_attendance_page(self, page):
+        bar = Card(page, pady=14)
+        bar.pack(fill="x", pady=(0, 14))
+        row = tk.Frame(bar.body, bg=C["surface"])
+        row.pack(fill="x")
+        label(row, "Session", 9, True, fg=C["muted"]).pack(side="left", padx=(0, 10))
+        Btn(row, "◀", self._prev_session, "ghost", small=True).pack(side="left")
+        self.session_var = tk.StringVar()
+        self.session_combo = ttk.Combobox(row, textvariable=self.session_var, state="readonly", width=48)
+        self.session_combo.pack(side="left", padx=6)
+        self.session_combo.bind("<<ComboboxSelected>>", lambda _e: self._paint_att())
+        Btn(row, "▶", self._next_session, "ghost", small=True).pack(side="left")
+        Btn(row, "Today", self._jump_to_today, "secondary", small=True).pack(side="left", padx=(6, 0))
+        Btn(row, "Clear session", self._clear_session, "danger").pack(side="right")
+        Btn(row, "Mark all present", self._mark_all_present, "secondary").pack(side="right", padx=8)
+
+        stats = tk.Frame(bar.body, bg=C["surface"])
+        stats.pack(fill="x", pady=(14, 0))
+        self.att_info = label(stats, "", 10, True)
+        self.att_info.pack(side="left")
+        self.pill_blank = Pill(stats, width=10)
+        self.pill_absent = Pill(stats, width=10)
+        self.pill_present = Pill(stats, width=10)
+        for p in (self.pill_blank, self.pill_absent, self.pill_present):
+            p.pack(side="right", padx=(6, 0))
+
+        roster = Card(page, padx=0, pady=0)
+        roster.pack(fill="both", expand=True)
+        head = tk.Frame(roster.body, bg=C["field"])
+        head.pack(fill="x")
+        self._att_columns(head)
+        for col, (txt, anchor) in enumerate(
+            [("#", "center"), ("STUDENT", "w"), ("MARK", "w"), ("SEM %", "e"), ("PROGRESS", "w"), ("STATUS", "w")]
+        ):
+            label(head, txt, 8, True, fg=C["muted"], anchor=anchor).grid(
+                row=0, column=col, sticky="ew", padx=(10 if col == 3 else 6, 6), pady=9)
+        self.att_scroll = ScrollFrame(roster.body)
+        self.att_scroll.pack(fill="both", expand=True)
+
+    @staticmethod
+    def _att_columns(frame):
+        frame.columnconfigure(0, minsize=56)
+        frame.columnconfigure(1, weight=1)
+        frame.columnconfigure(2, minsize=220)
+        frame.columnconfigure(3, minsize=70)
+        frame.columnconfigure(4, minsize=130)
+        frame.columnconfigure(5, minsize=130)
+
+    def _refresh_attendance(self):
+        prefer, self._prefer_open = self._prefer_open, False
+        self._populate_sessions(prefer_open=prefer)
+        self._build_att_rows()
+
+    def _session_labels(self, sub: Subject) -> List[str]:
+        out = []
+        for i, sess in enumerate(sub.sessions):
+            held = "✓" if (sess.held or any(v is not None for v in sess.marks.values())) else "·"
+            out.append(f"{i+1:02d}   {sess.date.isoformat()}   {sess.day_name}   {sess.term_name}   {held}")
+        return out
+
+    def _default_session_idx(self, sub: Subject) -> int:
+        """Pick today's session (from datetime.now()), else nearest upcoming, else latest."""
+        if not sub.sessions:
+            return 0
+        today = datetime.now().date()
+        for i, sess in enumerate(sub.sessions):
+            if sess.date == today:
+                return i
+        for i, sess in enumerate(sub.sessions):
+            if sess.date > today:
+                return i
+        return len(sub.sessions) - 1
+
+    def _populate_sessions(self, prefer_open: bool = False):
+        sub = self._current_subject()
+        self.session_combo["values"] = []
+        self.session_var.set("")
+        if not sub:
+            return
+        if not sub.sessions:
+            self.project.generate_sessions_for(sub, force=True)
+        labels = self._session_labels(sub)
+        self.session_combo["values"] = labels
+        if not labels:
+            return
+        pick = self._default_session_idx(sub) if prefer_open else 0
+        self.session_combo.current(pick)
+
+    def _jump_to_today(self):
+        sub = self._current_subject()
+        if not sub or not sub.sessions:
+            return
+        idx = self._default_session_idx(sub)
+        self.session_combo.current(idx)
+        self._paint_att()
+        sess = sub.sessions[idx]
+        today = datetime.now().date()
+        if sess.date == today:
+            self.status.set(f"Jumped to today's session ({sess.date.isoformat()}).")
+        else:
+            self.status.set(f"No meeting scheduled today; jumped to nearest session ({sess.date.isoformat()}).")
+
+    def _current_session(self):
+        sub = self._current_subject()
+        si = self.session_combo.current()
+        if not sub or si < 0 or si >= len(sub.sessions):
+            return None
+        return sub.sessions[si]
+
+    def _step_session(self, delta: int):
+        n = len(self.session_combo["values"])
+        if not n:
+            return
+        self.session_combo.current(max(0, min(n - 1, self.session_combo.current() + delta)))
+        self._paint_att()
+
+    def _prev_session(self):
+        self._step_session(-1)
+
+    def _next_session(self):
+        self._step_session(1)
+
+    def _build_att_rows(self):
+        for w in self.att_scroll.inner.winfo_children():
+            w.destroy()
+        self._att_rows = []
+        sub = self._current_subject()
+        inner = self.att_scroll.inner
+        if not sub or not sub.students:
+            self._empty(inner, "No students in this class yet.", "Open Class list",
+                        lambda: self.show_page("classlist"))
+            self._paint_att()
+            return
+        for i, st in enumerate(sub.students):
+            row = tk.Frame(inner, bg=C["surface"])
+            row.pack(fill="x")
+            self._att_columns(row)
+            label(row, str(i + 1), 10, fg=C["muted"], anchor="center").grid(row=0, column=0, sticky="ew", pady=9)
+            label(row, st.name, 11).grid(row=0, column=1, sticky="w", padx=6)
+            seg = tk.Frame(row, bg=C["surface"])
+            seg.grid(row=0, column=2, sticky="w", padx=6)
+            tp = Toggle(seg, "Present", lambda i=i: self._toggle(i, 1), "ok")
+            ta = Toggle(seg, "Absent", lambda i=i: self._toggle(i, 0), "risk")
+            tp.pack(side="left")
+            ta.pack(side="left", padx=(6, 0))
+            pct = label(row, "—", 10, True, anchor="e")
+            pct.grid(row=0, column=3, sticky="e", padx=(10, 6))
+            meter = Meter(row, width=100)
+            meter.grid(row=0, column=4, sticky="w", padx=6)
+            pill = Pill(row)
+            pill.grid(row=0, column=5, sticky="w", padx=6)
+            tk.Frame(inner, bg=C["border"], height=1).pack(fill="x")
+            self._att_rows.append(dict(tp=tp, ta=ta, pct=pct, meter=meter, pill=pill))
+        self._paint_att()
+
+    def _paint_att(self):
+        sub, sess = self._current_subject(), self._current_session()
+        present = absent = blank = 0
+        for i, r in enumerate(self._att_rows):
+            mark = sess.marks.get(i) if sess else None
+            r["tp"].set_active(mark == 1)
+            r["ta"].set_active(mark == 0)
+            present += mark == 1
+            absent += mark == 0
+            blank += mark is None
+            stats = self.project.student_term_stats(sub, i)
+            pct = stats["semester_pct"]
+            tone = self._tone(stats["status"]) if pct is not None else "none"
+            r["pct"].configure(text=f"{pct*100:.1f}%" if pct is not None else "—")
+            r["meter"].set(pct or 0, tone)
+            r["pill"].set(stats["status"] or "No data", tone)
+        if sess:
+            parts = [sess.date.strftime("%A, %b %d %Y")]
+            if sess.date == datetime.now().date():
+                parts[0] += " (Today)"
+            if sub and sub.time_schedule:
+                parts.append(sub.time_schedule)
+            if sess.term_name:
+                parts.append(sess.term_name)
+            self.att_info.configure(text="   ·   ".join(parts))
+        else:
+            self.att_info.configure(text="No session selected")
+        self.pill_present.set(f"{present} present", "ok" if present else "none")
+        self.pill_absent.set(f"{absent} absent", "risk" if absent else "none")
+        self.pill_blank.set(f"{blank} blank", "none")
+
+    def _refresh_session_labels(self):
+        sub, idx = self._current_subject(), self.session_combo.current()
+        if sub and idx >= 0:
+            self.session_combo["values"] = self._session_labels(sub)
+            self.session_combo.current(idx)
+
+    def _after_mark_change(self):
+        self._paint_att()
+        self._refresh_session_labels()
+        self._persist()
+
+    def _toggle(self, student_idx: int, value: int):
+        sess = self._current_session()
+        if not sess:
+            return
+        if sess.marks.get(student_idx) == value:
+            sess.marks.pop(student_idx, None)
+        else:
+            sess.marks[student_idx] = value
+        sess.held = any(v is not None for v in sess.marks.values())
+        self._after_mark_change()
+
+    def _mark_all_present(self):
+        sub, sess = self._current_subject(), self._current_session()
+        if not sub or not sess:
+            return
+        for i in range(len(sub.students)):
+            sess.marks[i] = 1
+        sess.held = bool(sub.students)
+        self._after_mark_change()
+
+    def _clear_session(self):
+        sess = self._current_session()
+        if sess and messagebox.askyesno("Clear session", "Clear all marks for this session?"):
+            sess.marks.clear()
+            sess.held = False
+            self._after_mark_change()
+
+    def _open_daily_view(self) -> None:
+        if any(s.students for s in self.project.subjects):
+            self.show_page("attendance")
+            self.status.set("Roster loaded. Mark today's meeting.")
+        else:
+            self.show_page("classlist")
+            self.status.set("No students yet. Add the class list, then Rollbook opens on Attendance.")
+
+    # ================================================================ OVERVIEW
+    def _build_overview_page(self, page):
+        self.kpi_row = tk.Frame(page, bg=C["bg"])
+        self.kpi_row.pack(fill="x")
+        self.term_row = tk.Frame(page, bg=C["bg"])
+        self.term_row.pack(fill="x", pady=14)
+
+        self.ov_card = Card(page, padx=0, pady=0)
+        self.ov_card.pack(fill="both", expand=True)
+        self.ov_students_host = tk.Frame(self.ov_card.body, bg=C["surface"])
+        self.ov_students_host.pack(fill="both", expand=True)
+
+        self.ov_subj_card = Card(page, padx=0, pady=0)
+        self.ov_subjects_host = tk.Frame(self.ov_subj_card.body, bg=C["surface"])
+        self.ov_subjects_host.pack(fill="both", expand=True)
+
+    def _kpi(self, parent, col, title, value, sub="", tone=None, cols=4):
+        card = Card(parent, pady=14)
+        card.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 12, 0))
+        parent.columnconfigure(col, weight=1, uniform="kpi")
+        label(card.body, title.upper(), 8, True, fg=C["muted"]).pack(anchor="w")
+        fg = TONE_FG.get(tone, C["text"])
+        label(card.body, value, 24, True, fg=fg).pack(anchor="w", pady=(4, 0))
+        if sub:
+            label(card.body, sub, 9, fg=C["muted"]).pack(anchor="w")
+        return card
+
+    def _refresh_overview(self):
+        s = self.project.settings
+        for host in (self.kpi_row, self.term_row, self.ov_students_host, self.ov_subjects_host):
+            for w in host.winfo_children():
+                w.destroy()
+        sub = self._current_subject()
+        if not sub:
+            self._empty(self.ov_students_host, "Add a subject to see performance.")
+            return
+        avgs = self.project.class_term_averages(sub)
+        counts = self.project.status_counts(sub)
+        held = self.project.sessions_held_count(sub)
+        fmt = lambda v: f"{v*100:.1f}%" if v is not None else "—"
+        risk = counts.get(s.atrisk_label, 0)
+        self._kpi(self.kpi_row, 0, "Students", str(len(sub.students)), f"{'/'.join(sub.meeting_days)} · {sub.section or 'no section'}")
+        self._kpi(self.kpi_row, 1, "Sessions held", str(held), f"of {len(sub.sessions)} scheduled")
+        self._kpi(self.kpi_row, 2, "Semester average", fmt(avgs.get("SEMESTER")), "class-wide")
+        self._kpi(self.kpi_row, 3, s.atrisk_label, str(risk), "below satisfactory threshold",
+                  "risk" if risk else None)
+
+        for i, t in enumerate(s.terms):
+            c = Card(self.term_row, pady=12)
+            c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 12, 0))
+            self.term_row.columnconfigure(i, weight=1, uniform="term")
+            v = avgs.get(t.name)
+            head = tk.Frame(c.body, bg=C["surface"])
+            head.pack(fill="x")
+            label(head, t.name, 9, True, fg=C["muted"]).pack(side="left")
+            label(head, fmt(v), 11, True).pack(side="right")
+            m = Meter(c.body, width=150)
+            m.pack(anchor="w", pady=(8, 0))
+            m.set(v or 0, self._tone(s.status_for(v)) if v is not None else "none")
+
+        # students table
+        cols = ["#", "Student"] + [t.name for t in s.terms] + ["Semester %", "Grade", "Status"]
+        widths = [44, 200] + [90] * len(s.terms) + [100, 80, 120]
+        label(self.ov_students_host, f"  {sub.name}", 11, True).pack(fill="x", pady=(14, 8))
+        tree = self._tree(self.ov_students_host, cols, widths)
+        tree.tag_configure("risk", background="#FEF2F2", foreground="#991B1B")
+        for i, st in enumerate(sub.students):
+            stats = self.project.student_term_stats(sub, i)
+            row = [i + 1, st.name]
+            for t in s.terms:
+                row.append(fmt(stats["terms"][t.name]["pct"]))
+            row.append(fmt(stats["semester_pct"]))
+            g = stats["attendance_grade"]
+            row.append(f"{g:.3f}" if g is not None else "—")
+            row.append(stats["status"] or "—")
+            tree.insert("", tk.END, values=row, tags=("risk",) if self._tone(stats["status"]) == "risk" else ())
+
+        # all-subjects table
+        if len(self.project.subjects) > 1:
+            self.ov_subj_card.pack(fill="x", pady=(14, 0))
+            cols = ["#", "Subject", "Meets", "Students"] + [t.name for t in s.terms] + ["Semester %", "Held"]
+            widths = [44, 220, 100, 80] + [90] * len(s.terms) + [100, 70]
+            t2 = self._tree(self.ov_subjects_host, cols, widths, height=min(len(self.project.subjects), 4))
+            for i, sb in enumerate(self.project.subjects):
+                a = self.project.class_term_averages(sb)
+                t2.insert("", tk.END, values=[i + 1, sb.name, "/".join(sb.meeting_days), len(sb.students)]
+                          + [fmt(a.get(t.name)) for t in s.terms]
+                          + [fmt(a.get("SEMESTER")), self.project.sessions_held_count(sb)])
+        else:
+            self.ov_subj_card.pack_forget()
+
+    # ================================================================ CLASS LIST
+    def _build_classlist_page(self, page):
+        page.columnconfigure(0, weight=1, uniform="cl")
+        page.columnconfigure(1, weight=1, uniform="cl")
+        page.rowconfigure(0, weight=1)
+
+        left = Card(page)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        self._section_head(left.body, "Subjects", "Pick one to manage its students",
+                           lambda r: Btn(r, "+ New subject", self._add_subject, "primary", small=True).pack(side="right"))
+        self.subj_tree = self._tree(left.body, ("Subject", "Meets", "Time", "Students"), (170, 75, 110, 68), name_col=0)
+        self.subj_tree.column("Subject", anchor="w")
+        self.subj_tree.bind("<<TreeviewSelect>>", self._on_subject_tree_select)
+        self.subj_tree.bind("<Double-1>", lambda _e: self._edit_subject())
+        bar = tk.Frame(left.body, bg=C["surface"])
+        bar.pack(fill="x", pady=(12, 0))
+        Btn(bar, "Edit", self._edit_subject).pack(side="left")
+        Btn(bar, "Remove", self._remove_subject, "danger").pack(side="left", padx=8)
+
+        right = Card(page)
+        right.grid(row=0, column=1, sticky="nsew")
+        self.stud_sub = self._section_head(
+            right.body, "Students", " ",
+            lambda r: Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"))
+        self.stud_tree = self._tree(right.body, ("#", "Name", "ID / Number"), (50, 260, 140))
+        self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student())
+        bar = tk.Frame(right.body, bg=C["surface"])
+        bar.pack(fill="x", pady=(12, 0))
+        Btn(bar, "Edit", self._edit_student).pack(side="left")
+        Btn(bar, "Remove", self._remove_student, "danger").pack(side="left", padx=8)
+        Btn(bar, "Import names from .txt…", self._import_students, "ghost").pack(side="right")
+
+    def _subject_summary(self, i: int, sub: Subject) -> tuple:
+        name = sub.name + (f"  ·  {sub.section}" if sub.section else "")
+        return (name, "/".join(sub.meeting_days), sub.time_schedule or "—", len(sub.students))
+
+    def _refresh_subject_tree(self):
+        self.subj_tree.delete(*self.subj_tree.get_children())
+        for i, sub in enumerate(self.project.subjects):
+            self.subj_tree.insert("", tk.END, iid=str(i), values=self._subject_summary(i, sub))
+        if self.project.subjects:
+            idx = min(self.current_subject_idx, len(self.project.subjects) - 1)
+            self.subj_tree.selection_set(str(idx))
+
+    def _refresh_subject_combo(self):
+        names = [s.name + (f" · {s.section}" if s.section else "") for s in self.project.subjects]
+        self.subject_combo["values"] = names
+        if names:
+            self.current_subject_idx = min(self.current_subject_idx, len(names) - 1)
+            self.subject_combo.current(self.current_subject_idx)
+        else:
+            self.subject_var.set("")
+
+    def _on_subject_tree_select(self, _e=None):
+        sel = self.subj_tree.selection()
+        if sel and int(sel[0]) != self.current_subject_idx:
+            self._set_subject(int(sel[0]))
+
+    def _set_subject(self, idx: int):
+        if idx < 0 or idx >= len(self.project.subjects):
+            return
+        self.current_subject_idx = idx
+        self.subject_combo.current(idx)
+        if self.subj_tree.selection() != (str(idx),):
+            self.subj_tree.selection_set(str(idx))
+        self._prefer_open = True
+        self._load_students_for_current()
+        self._refresh_attendance()
+        self._refresh_seating()
+        self._refresh_overview()
+
+    def _load_students_for_current(self):
+        self.stud_tree.delete(*self.stud_tree.get_children())
+        sub = self._current_subject()
+        if self.stud_sub:
+            self.stud_sub.configure(text=sub.name if sub else "Add a subject first")
+        if not sub:
+            return
+        for i, st in enumerate(sub.students):
+            self.stud_tree.insert("", tk.END, values=(i + 1, st.name, st.id or ""))
+
+    def _after_roster_change(self):
+        self._refresh_subject_tree_counts()
+        self._load_students_for_current()
+        self._refresh_attendance()
+        self._refresh_seating()
+        self._refresh_overview()
+        self._persist()
+
+    def _refresh_subject_tree_counts(self):
+        for i, sub in enumerate(self.project.subjects):
+            if self.subj_tree.exists(str(i)):
+                self.subj_tree.item(str(i), values=self._subject_summary(i, sub))
+
+    # ---- subject dialogs
+    def _subject_form(self, sub: Optional[Subject] = None):
+        return ask_form(
+            self,
+            "Edit subject" if sub else "New subject",
+            [
+                dict(key="name", label="Subject name", required=True, value=sub.name if sub else "", width=44),
+                dict(key="section", label="Section / year", value=sub.section if sub else "",
+                     hint="Optional, e.g. BSIT 2-A"),
+                dict(key="start_time", label="Start time", value=sub.start_time if sub else "",
+                     group="tm", hint="Optional, e.g. 09:00 AM"),
+                dict(key="end_time", label="End time", value=sub.end_time if sub else "",
+                     group="tm", hint="Optional, e.g. 10:30 AM"),
+                dict(key="days", label="Meeting days", kind="days", required=True,
+                     value=sub.meeting_days if sub else ["Mon", "Wed"]),
+            ],
+            subtitle="Sessions are generated from the start date on the days you pick.",
+            submit="Save changes" if sub else "Create subject",
+        )
+
+    def _add_subject(self):
+        res = self._subject_form()
+        if not res:
+            return
+        sub = Subject(
+            name=res["name"],
+            section=res["section"],
+            meeting_days=res["days"],
+            start_time=res["start_time"],
+            end_time=res["end_time"],
+        )
+        self.project.generate_sessions_for(sub, force=True)
+        self.project.subjects.append(sub)
+        self.current_subject_idx = len(self.project.subjects) - 1
+        self._prefer_open = True
+        self._refresh_all()
+        self.status.set(f"Added subject “{sub.name}”.")
+
+    def _edit_subject(self):
+        sub = self._current_subject()
+        if not sub:
+            return
+        res = self._subject_form(sub)
+        if not res:
+            return
+        sub.name, sub.section, sub.meeting_days = res["name"], res["section"], res["days"]
+        sub.start_time, sub.end_time = res["start_time"], res["end_time"]
+        self.project.generate_sessions_for(sub, force=True)
+        self._prefer_open = True
+        self._refresh_all()
+        self.status.set(f"Updated “{sub.name}”.")
+
+    def _remove_subject(self):
+        sub = self._current_subject()
+        if sub and messagebox.askyesno("Remove subject", f"Remove “{sub.name}” and all its attendance data?"):
+            del self.project.subjects[self.current_subject_idx]
+            self.current_subject_idx = max(0, self.current_subject_idx - 1)
+            self._refresh_all()
+
+    # ---- student dialogs
+    def _student_form(self, st: Optional[Student] = None):
+        return ask_form(
+            self,
+            "Edit student" if st else "Add student",
+            [
+                dict(key="name", label="Full name", required=True, value=st.name if st else "", group="a", width=28),
+                dict(key="id", label="ID / number", value=(st.id or "") if st else "", group="a", hint="Optional"),
+            ],
+            submit="Save changes" if st else "Add student",
+        )
+
+    def _selected_student_idx(self) -> Optional[int]:
+        sel = self.stud_tree.selection()
+        return self.stud_tree.index(sel[0]) if sel else None
+
+    def _add_student(self):
+        sub = self._current_subject()
+        if not sub:
+            messagebox.showinfo("No subject", "Add a subject first.")
+            return
+        res = self._student_form()
+        if res:
+            sub.students.append(Student(name=res["name"], id=res["id"] or None))
+            self._after_roster_change()
+            self.status.set(f"Added {res['name']}.")
+
+    def _edit_student(self):
+        sub, idx = self._current_subject(), self._selected_student_idx()
+        if not sub or idx is None:
+            return
+        st = sub.students[idx]
+        res = self._student_form(st)
+        if res:
+            st.name, st.id = res["name"], res["id"] or None
+            self._after_roster_change()
+
+    def _remove_student(self):
+        sub, idx = self._current_subject(), self._selected_student_idx()
+        if not sub or idx is None:
+            return
+        if not messagebox.askyesno("Remove student", f"Remove {sub.students[idx].name}?"):
+            return
+        for sess in sub.sessions:
+            sess.marks = {(k - 1 if k > idx else k): v for k, v in sess.marks.items() if k != idx}
+            sess.held = any(v is not None for v in sess.marks.values())
+        sub.ensure_seating()
+        for r in sub.seating:
+            for c, v in enumerate(r):
+                if v == idx:
+                    r[c] = None
+                elif v is not None and v > idx:
+                    r[c] = v - 1
+        del sub.students[idx]
+        self._after_roster_change()
+
+    def _import_students(self):
+        sub = self._current_subject()
+        if not sub:
+            return
+        path = filedialog.askopenfilename(title="Text file with one name per line",
+                                          filetypes=[("Text", "*.txt"), ("All", "*.*")])
+        if not path:
+            return
+        added = 0
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    sub.students.append(Student(name=line.strip()))
+                    added += 1
+        self._after_roster_change()
+        self.status.set(f"Imported {added} students into {sub.name}.")
+
+    # ================================================================ HOLIDAYS
+    def _build_holidays_page(self, page):
+        card = Card(page)
+        card.pack(fill="both", expand=True)
+
+        def right(r):
+            Btn(r, "Apply & regenerate schedules", self._apply_holidays, "secondary", small=True).pack(side="right", padx=(0, 8))
+            Btn(r, "+ Add no-class date", self._add_holiday, "primary", small=True).pack(side="right", padx=(0, 8))
+
+        self._section_head(card.body, "No-class dates",
+                           "Skipped when generating schedules; later sessions shift forward.", right)
+        self.hol_tree = self._tree(card.body, ("From", "To", "Reason"), (130, 130, 420))
+        self.hol_tree.column("Reason", anchor="w", stretch=True)
+        self.hol_tree.column("From", anchor="w")
+        self.hol_tree.column("To", anchor="w")
+        self.hol_tree.heading("Reason", anchor="w")
+        self.hol_tree.heading("From", anchor="w")
+        self.hol_tree.heading("To", anchor="w")
+        self.hol_tree.bind("<Double-1>", lambda _e: self._edit_holiday())
+        bar = tk.Frame(card.body, bg=C["surface"])
+        bar.pack(fill="x", pady=(12, 0))
+        Btn(bar, "Edit", self._edit_holiday).pack(side="left")
+        Btn(bar, "Remove", self._remove_holiday, "danger").pack(side="left", padx=8)
+
+    def _refresh_holidays(self):
+        self.hol_tree.delete(*self.hol_tree.get_children())
+        for r in self.project.no_class_dates:
+            self.hol_tree.insert("", tk.END, values=(
+                r.from_date.isoformat(), r.to_date.isoformat() if r.to_date else "—", r.reason))
+
+    def _holiday_form(self, r: Optional[NoClassRange] = None):
+        def check(d):
+            if d["to"] and d["to"] < d["from"]:
+                return "The end date is before the start date."
+        return ask_form(
+            self,
+            "Edit no-class date" if r else "Add no-class date",
+            [
+                dict(key="from", label="From", kind="date", required=True, group="d",
+                     value=r.from_date if r else None),
+                dict(key="to", label="To", kind="date", group="d", value=r.to_date if r else None,
+                     hint="YYYY-MM-DD · blank = single day"),
+                dict(key="reason", label="Reason", value=r.reason if r else "", width=44,
+                     hint="e.g. Founding anniversary, typhoon, semester break"),
+            ],
+            validate=check,
+            submit="Save changes" if r else "Add date",
+        )
+
+    def _add_holiday(self):
+        res = self._holiday_form()
+        if res:
+            self.project.no_class_dates.append(NoClassRange(res["from"], res["to"], res["reason"]))
+            self._refresh_holidays()
+            self._persist()
+            self.status.set("Added. Click “Apply & regenerate schedules” to update class dates.")
+
+    def _edit_holiday(self):
+        sel = self.hol_tree.selection()
+        if not sel:
+            return
+        r = self.project.no_class_dates[self.hol_tree.index(sel[0])]
+        res = self._holiday_form(r)
+        if res:
+            r.from_date, r.to_date, r.reason = res["from"], res["to"], res["reason"]
+            self._refresh_holidays()
+            self._persist()
+
+    def _remove_holiday(self):
+        sel = self.hol_tree.selection()
+        if sel:
+            del self.project.no_class_dates[self.hol_tree.index(sel[0])]
+            self._refresh_holidays()
+            self._persist()
+
+    def _apply_holidays(self):
+        self.project.regenerate_all_schedules(force=True)
+        self._refresh_attendance()
+        self._refresh_overview()
+        self._persist()
+        self.status.set("Schedules regenerated with the current no-class dates.")
+
+    # ================================================================ SEATING
+    def _build_seating_page(self, page):
+        bar = Card(page, pady=12)
+        bar.pack(fill="x", pady=(0, 12))
+
+        # Row 1: Randomizer & arrangement actions + search
+        r1 = tk.Frame(bar.body, bg=C["surface"])
+        r1.pack(fill="x")
+        Btn(r1, "Randomize seats", self._randomize_all_seating, "primary", small=True).pack(side="left", padx=(0, 6))
+        Btn(r1, "Randomize empty", self._randomize_empty_seating, "secondary", small=True).pack(side="left", padx=(0, 6))
+        Btn(r1, "Auto-fill", self._autofill_seating, "secondary", small=True).pack(side="left", padx=(0, 6))
+        self._btn_swap = Btn(r1, "Swap seats", self._toggle_swap_mode, "secondary", small=True)
+        self._btn_swap.pack(side="left", padx=(0, 6))
+        Btn(r1, "Clear", self._clear_seating, "danger", small=True).pack(side="left")
+
+        Btn(r1, "Guide (F1)", lambda: self._open_guide("seating"), "ghost", small=True).pack(side="right")
+        self.seat_search_var = tk.StringVar()
+        self.seat_search_var.trace_add("write", lambda *_: self._refresh_seating_view())
+        ttk.Entry(r1, textvariable=self.seat_search_var, width=18).pack(side="right", padx=(0, 8))
+        label(r1, "Find", 9, True, fg=C["muted"]).pack(side="right", padx=(10, 6))
+
+        # Row 2: Grid dimensions + live summary pills
+        r2 = tk.Frame(bar.body, bg=C["surface"])
+        r2.pack(fill="x", pady=(10, 0))
+        label(r2, "Rows", 9, True, fg=C["muted"]).pack(side="left", padx=(0, 6))
+        self.seat_rows_var = tk.IntVar(value=5)
+        ttk.Spinbox(r2, from_=2, to=12, textvariable=self.seat_rows_var, width=4).pack(side="left")
+        label(r2, "Cols", 9, True, fg=C["muted"]).pack(side="left", padx=(10, 6))
+        self.seat_cols_var = tk.IntVar(value=6)
+        ttk.Spinbox(r2, from_=2, to=12, textvariable=self.seat_cols_var, width=4).pack(side="left")
+        Btn(r2, "Resize", self._resize_seating, small=True).pack(side="left", padx=(8, 16))
+
+        self.seat_pill_seated = Pill(r2, width=12)
+        self.seat_pill_unseated = Pill(r2, width=13)
+        self.seat_pill_cap = Pill(r2, width=12)
+        self.seat_pill_pinned = Pill(r2, width=10)
+        for p in (
+            self.seat_pill_seated,
+            self.seat_pill_unseated,
+            self.seat_pill_cap,
+            self.seat_pill_pinned,
+        ):
+            p.pack(side="left", padx=(0, 6))
+        self.seat_hint_lbl = label(r2, "", 9, fg=C["muted"], anchor="e")
+        self.seat_hint_lbl.pack(side="right", fill="x", expand=True)
+
+        # Split body: floor plan (left) + roster/log sidebar (right)
+        body = tk.Frame(page, bg=C["bg"])
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        wrap = Card(body, pady=12)
+        wrap.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        wrap.body.rowconfigure(1, weight=1)
+        wrap.body.columnconfigure(0, weight=1)
+
+        self.seat_front_top = tk.Frame(wrap.body, bg=C["field"])
+        self.seat_front_top.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        tk.Label(
+            self.seat_front_top, text="FRONT OF CLASS", font=font(8, True), fg=C["muted"],
+            bg=C["field"], pady=6,
+        ).pack(side="left", padx=12)
+        Btn(self.seat_front_top, "Flip view", self._flip_seating_view, "ghost", small=True).pack(side="right", padx=6, pady=2)
+
+        self.seat_scroll = ScrollFrame(wrap.body)
+        self.seat_scroll.grid(row=1, column=0, sticky="nsew")
+
+        self.seat_front_bot = tk.Frame(wrap.body, bg=C["field"])
+        tk.Label(
+            self.seat_front_bot, text="FRONT OF CLASS (Flipped)", font=font(8, True),
+            fg=C["muted"], bg=C["field"], pady=6,
+        ).pack(side="left", padx=12)
+        Btn(self.seat_front_bot, "Flip view", self._flip_seating_view, "ghost", small=True).pack(side="right", padx=6, pady=2)
+
+        # Right sidebar: Roster & Unseated + History Log
+        side_card = Card(body, padx=14, pady=12)
+        side_card.grid(row=0, column=1, sticky="ns")
+        side_card.configure(width=305)
+        side_card.pack_propagate(False)
+        side_card.body.pack_propagate(False)
+
+        tabs = tk.Frame(side_card.body, bg=C["field"], padx=3, pady=3)
+        tabs.pack(fill="x", pady=(0, 10))
+        self._tab_seat_roster = tk.Label(
+            tabs, text="Roster & Unseated", font=font(9, True), pady=5, cursor="hand2"
+        )
+        self._tab_seat_log = tk.Label(
+            tabs, text="History Log", font=font(9, True), pady=5, cursor="hand2"
+        )
+        self._tab_seat_roster.pack(side="left", fill="x", expand=True)
+        self._tab_seat_log.pack(side="left", fill="x", expand=True, padx=(2, 0))
+        self._tab_seat_roster.bind("<Button-1>", lambda _e: self._set_seat_side_tab("roster"))
+        self._tab_seat_log.bind("<Button-1>", lambda _e: self._set_seat_side_tab("history"))
+
+        self.seat_side_host = tk.Frame(side_card.body, bg=C["surface"])
+        self.seat_side_host.pack(fill="both", expand=True)
+
+        self.seat_roster_panel = tk.Frame(self.seat_side_host, bg=C["surface"])
+        self.seat_roster_tree = self._tree(
+            self.seat_roster_panel, ("Student", "Seat", "Lock"), (155, 68, 50), name_col=0
+        )
+        self.seat_roster_tree.tag_configure("unseated", background="#FEF3C7", foreground="#92400E")
+        self.seat_roster_tree.tag_configure("pinned", foreground=C["primary"])
+        self.seat_roster_tree.bind("<<TreeviewSelect>>", self._on_roster_tracker_select)
+        self.seat_roster_tree.bind("<Double-1>", self._on_roster_tracker_double)
+
+        r_actions = tk.Frame(self.seat_roster_panel, bg=C["surface"])
+        r_actions.pack(fill="x", pady=(8, 0))
+        Btn(r_actions, "Place in next empty", self._place_selected_student, "secondary", small=True).pack(side="left")
+        Btn(r_actions, "Clear selection", self._clear_seat_selection, "ghost", small=True).pack(side="right")
+
+        self.seat_log_panel = tk.Frame(self.seat_side_host, bg=C["surface"])
+        self.seat_log_tree = self._tree(
+            self.seat_log_panel, ("Time", "Activity"), (92, 170), name_col=1
+        )
+        l_actions = tk.Frame(self.seat_log_panel, bg=C["surface"])
+        l_actions.pack(fill="x", pady=(8, 0))
+        Btn(l_actions, "Clear log", self._clear_seating_log, "ghost", small=True).pack(side="right")
+
+        self._seat_combos: List[List[Optional[ttk.Combobox]]] = []
+        self._seat_frames: List[List[Optional[tk.Frame]]] = []
+        self._paint_swap_button()
+        self._set_seat_side_tab("roster")
+
+    def _paint_swap_button(self):
+        if self._swap_active:
+            self._btn_swap.configure(text="Cancel swap", bg=C["primary_soft"], fg=C["primary"])
+        else:
+            self._btn_swap.configure(text="Swap seats", bg=C["surface"], fg=C["text"])
+
+    def _set_seat_side_tab(self, tab: str):
+        self._seat_side_tab = tab
+        for lbl, active in (
+            (self._tab_seat_roster, tab == "roster"),
+            (self._tab_seat_log, tab == "history"),
+        ):
+            lbl.configure(bg="white" if active else C["field"], fg=C["text"] if active else C["muted"])
+        self.seat_roster_panel.pack_forget()
+        self.seat_log_panel.pack_forget()
+        if tab == "roster":
+            self.seat_roster_panel.pack(fill="both", expand=True)
+        else:
+            self.seat_log_panel.pack(fill="both", expand=True)
+
+    def _flip_seating_view(self):
+        self._seat_flipped = not self._seat_flipped
+        if self._seat_flipped:
+            self.seat_front_top.grid_remove()
+            self.seat_front_bot.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        else:
+            self.seat_front_bot.grid_remove()
+            self.seat_front_top.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        self._build_seat_grid()
+
+    def _refresh_seating(self):
+        self._pending_student_idx = None
+        self._highlighted_seat = None
+        self._swap_source = None
+        self._refresh_seating_view()
+
+    def _refresh_seating_view(self):
+        self._paint_swap_button()
+        self._build_seat_grid()
+        self._refresh_seat_roster_and_log()
+
+    def _build_seat_grid(self):
+        host = self.seat_scroll.inner
+        for w in host.winfo_children():
+            w.destroy()
+        self._seat_combos, self._seat_frames = [], []
+        sub = self._current_subject()
+        if not sub:
+            self._empty(host, "Add a subject to set up a seating plan.")
+            self._update_seat_pills(None)
+            return
+        sub.ensure_seating()
+        self.seat_rows_var.set(sub.seating_rows)
+        self.seat_cols_var.set(sub.seating_cols)
+        query = self.seat_search_var.get().strip().lower()
+        names = ["— empty —"] + [st.name for st in sub.students]
+
+        self._seat_combos = [[None] * sub.seating_cols for _ in range(sub.seating_rows)]
+        self._seat_frames = [[None] * sub.seating_cols for _ in range(sub.seating_rows)]
+
+        row_order = list(reversed(range(sub.seating_rows))) if self._seat_flipped else list(range(sub.seating_rows))
+        col_order = list(reversed(range(sub.seating_cols))) if self._seat_flipped else list(range(sub.seating_cols))
+
+        for grid_r, r in enumerate(row_order):
+            host.rowconfigure(grid_r, weight=1)
+            for grid_c, c in enumerate(col_order):
+                host.columnconfigure(grid_c, weight=1, uniform="seat")
+                idx = sub.seating[r][c]
+                valid = idx is not None and 0 <= idx < len(sub.students)
+                f = self._build_seat_cell(host, sub, r, c, idx if valid else None, names, query)
+                f.grid(row=grid_r, column=grid_c, padx=4, pady=4, sticky="nsew")
+                self._seat_frames[r][c] = f
+
+        self._update_seat_pills(sub)
+
+    def _build_seat_cell(self, host, sub: Subject, r: int, c: int,
+                         student_idx: Optional[int], names: List[str], query: str) -> tk.Frame:
+        is_swap_src = self._swap_active and self._swap_source == (r, c)
+        is_hi = self._highlighted_seat == (r, c)
+
+        if student_idx is None:
+            can_place = self._pending_student_idx is not None
+            bg = "#F5F3FF" if can_place else C["surface"]
+            edge = C["primary"] if is_swap_src else ("#A5B4FC" if can_place else C["border"])
+            thick = 2 if (is_swap_src or can_place) else 1
+            f = tk.Frame(host, bg=bg, highlightthickness=thick, highlightbackground=edge, highlightcolor=edge)
+            head = tk.Frame(f, bg=bg)
+            head.pack(fill="x", padx=8, pady=(6, 2))
+            tk.Label(head, text=f"R{r+1}·C{c+1}", font=font(8, True), bg=bg, fg=C["muted"]).pack(side="left")
+
+            if self._swap_active or can_place:
+                hint = "+ Place here" if can_place else ("Selected" if is_swap_src else "Click to swap")
+                lbl = tk.Label(f, text=hint, font=font(8, True if can_place else False), bg=bg,
+                               fg=C["primary"] if can_place else C["muted"], pady=10, cursor="hand2")
+                lbl.pack(fill="both", expand=True)
+                for w in (f, head, lbl):
+                    w.configure(cursor="hand2")
+                    w.bind("<Button-1>", lambda _e, rr=r, cc=c: self._on_seat_click(rr, cc))
+            else:
+                cb = ttk.Combobox(f, values=names, state="readonly", width=13)
+                cb.current(0)
+                cb.pack(padx=8, pady=(2, 8), fill="x")
+                cb.bind("<<ComboboxSelected>>", lambda _e, rr=r, cc=c: self._on_seat_change(rr, cc))
+                self._seat_combos[r][c] = cb
+            return f
+
+        # Occupied seat
+        st = sub.students[student_idx]
+        is_pinned = bool(sub.seating_pinned[r][c])
+        search_match = bool(query and (query in st.name.lower() or (st.id and query in st.id.lower())))
+
+        if is_pinned:
+            bg, edge, accent = "#FEF3C7", "#F59E0B", "#92400E"
+        else:
+            bg, edge, accent = C["primary_soft"], "#C7CCFA", C["primary"]
+
+        if query and not search_match:
+            bg, edge, accent = "#F3F4F6", C["border"], "#9CA3AF"
+
+        if is_swap_src or is_hi or search_match:
+            edge = C["primary"]
+        thick = 2 if (is_swap_src or is_hi or search_match) else 1
+
+        f = tk.Frame(host, bg=bg, highlightthickness=thick, highlightbackground=edge, highlightcolor=edge)
+        head = tk.Frame(f, bg=bg)
+        head.pack(fill="x", padx=8, pady=(6, 2))
+        tk.Label(head, text=f"R{r+1}·C{c+1}", font=font(8, True), bg=bg, fg=accent).pack(side="left")
+
+        if self._swap_active:
+            nm = tk.Label(f, text=st.name, font=font(9, True), bg=bg, fg=C["text"],
+                          wraplength=108, justify="center")
+            nm.pack(padx=6, pady=(2, 2))
+            tag = "Selected" if is_swap_src else "Click to swap"
+            sw = tk.Label(f, text=tag, font=font(8), bg=bg, fg=C["primary"])
+            sw.pack(pady=(0, 7))
+            for w in (f, head, nm, sw):
+                w.configure(cursor="hand2")
+                w.bind("<Button-1>", lambda _e, rr=r, cc=c: self._on_seat_click(rr, cc))
+            return f
+
+        rm = tk.Label(head, text="×", font=font(10, True), bg=bg, fg=C["muted"], cursor="hand2")
+        rm.pack(side="right")
+        rm.bind("<Button-1>", lambda _e, rr=r, cc=c: self._unassign_seat(rr, cc))
+
+        pin_lbl = tk.Label(
+            head,
+            text="Pinned" if is_pinned else "Pin",
+            font=font(7, True),
+            bg="#FDE68A" if is_pinned else "#E5E7EB",
+            fg="#92400E" if is_pinned else C["muted"],
+            padx=5,
+            pady=1,
+            cursor="hand2",
+        )
+        pin_lbl.pack(side="right", padx=(0, 6))
+        pin_lbl.bind("<Button-1>", lambda _e, rr=r, cc=c: self._toggle_pin_seat(rr, cc))
+
+        cb = ttk.Combobox(f, values=names, state="readonly", width=13)
+        cb.current(student_idx + 1)
+        cb.pack(padx=8, pady=(2, 8), fill="x")
+        cb.bind("<<ComboboxSelected>>", lambda _e, rr=r, cc=c: self._on_seat_change(rr, cc))
+        self._seat_combos[r][c] = cb
+        return f
+
+    def _update_seat_pills(self, sub: Optional[Subject]):
+        if not sub:
+            for p, txt in (
+                (self.seat_pill_seated, "0 seated"),
+                (self.seat_pill_unseated, "0 unseated"),
+                (self.seat_pill_cap, "0/0 seats"),
+                (self.seat_pill_pinned, "0 pinned"),
+            ):
+                p.set(txt, "none")
+            self.seat_hint_lbl.configure(text="")
+            return
+
+        seated_ids = {v for row in sub.seating for v in row if v is not None and 0 <= v < len(sub.students)}
+        total_students = len(sub.students)
+        seated_count = len(seated_ids)
+        unseated_count = total_students - seated_count
+        capacity = sub.seating_rows * sub.seating_cols
+        pinned_count = sum(1 for row in sub.seating_pinned for flag in row if flag)
+
+        self.seat_pill_seated.set(
+            f"{seated_count}/{total_students} seated",
+            "ok" if seated_count == total_students and total_students > 0 else "none",
+        )
+        self.seat_pill_unseated.set(f"{unseated_count} unseated", "mid" if unseated_count > 0 else "ok")
+        self.seat_pill_cap.set(f"{seated_count}/{capacity} seats", "none")
+        self.seat_pill_pinned.set(f"{pinned_count} pinned", "mid" if pinned_count else "none")
+
+        if self._swap_active:
+            if self._swap_source:
+                r, c = self._swap_source
+                hint = f"Swap: R{r+1}·C{c+1} selected — click second seat (Esc to cancel)"
+            else:
+                hint = "Swap: click first seat to swap (Esc to cancel)"
+        elif self._pending_student_idx is not None and 0 <= self._pending_student_idx < total_students:
+            hint = f"Click any empty seat to place {sub.students[self._pending_student_idx].name}"
+        else:
+            hint = "Pin seats to lock them before randomizing · F1 for Guide"
+        self.seat_hint_lbl.configure(text=hint)
+
+    def _refresh_seat_roster_and_log(self):
+        self.seat_roster_tree.delete(*self.seat_roster_tree.get_children())
+        self.seat_log_tree.delete(*self.seat_log_tree.get_children())
+        sub = self._current_subject()
+        if not sub:
+            return
+        sub.ensure_seating()
+        query = self.seat_search_var.get().strip().lower()
+
+        seat_map: Dict[int, Tuple[int, int]] = {}
+        for r, row in enumerate(sub.seating):
+            for c, val in enumerate(row):
+                if val is not None:
+                    seat_map[val] = (r, c)
+
+        for i, st in enumerate(sub.students):
+            if query and query not in st.name.lower() and not (st.id and query in st.id.lower()):
+                continue
+            pos = seat_map.get(i)
+            seat_txt = f"R{pos[0]+1}·C{pos[1]+1}" if pos else "Unseated"
+            locked = bool(pos and sub.seating_pinned[pos[0]][pos[1]])
+            lock_txt = "Pinned" if locked else "—"
+            tags = ()
+            if not pos:
+                tags = ("unseated",)
+            elif locked:
+                tags = ("pinned",)
+            self.seat_roster_tree.insert("", tk.END, iid=str(i), values=(st.name, seat_txt, lock_txt), tags=tags)
+
+        for entry in sub.seating_history:
+            self.seat_log_tree.insert("", tk.END, values=(entry.get("ts", ""), entry.get("event", "")))
+
+    def _on_roster_tracker_select(self, _e=None):
+        sel = self.seat_roster_tree.selection()
+        sub = self._current_subject()
+        if not sel or not sub:
+            return
+        idx = int(sel[0])
+        pos = sub.seat_for_student(idx)
+        if pos is None:
+            self._pending_student_idx = idx
+            self._highlighted_seat = None
+        else:
+            self._pending_student_idx = None
+            self._highlighted_seat = pos
+        self._build_seat_grid()
+
+    def _on_roster_tracker_double(self, _e=None):
+        sel = self.seat_roster_tree.selection()
+        sub = self._current_subject()
+        if not sel or not sub:
+            return
+        idx = int(sel[0])
+        if sub.seat_for_student(idx) is None:
+            self._place_student_in_next_empty(idx)
+
+    def _place_selected_student(self):
+        sel = self.seat_roster_tree.selection()
+        if not sel:
+            messagebox.showinfo("Place student", "Select an unseated student from the list first.")
+            return
+        self._place_student_in_next_empty(int(sel[0]))
+
+    def _place_student_in_next_empty(self, student_idx: int):
+        sub = self._current_subject()
+        if not sub or not (0 <= student_idx < len(sub.students)):
+            return
+        sub.ensure_seating()
+        pos = sub.seat_for_student(student_idx)
+        if pos is not None:
+            self._highlighted_seat = pos
+            self._pending_student_idx = None
+            self._build_seat_grid()
+            return
+        for r in range(sub.seating_rows):
+            for c in range(sub.seating_cols):
+                if sub.seating[r][c] is None:
+                    sub.seating[r][c] = student_idx
+                    sub.record_seating_event(f"Placed {sub.students[student_idx].name} in R{r+1}·C{c+1}")
+                    self._pending_student_idx = None
+                    self._highlighted_seat = (r, c)
+                    self._refresh_seating_view()
+                    self._persist()
+                    self.status.set(f"Placed {sub.students[student_idx].name} at R{r+1}·C{c+1}.")
+                    return
+        messagebox.showinfo("Grid full", "All seats are occupied. Resize the grid to add more seats.")
+
+    def _clear_seat_selection(self):
+        self._pending_student_idx = None
+        self._highlighted_seat = None
+        for item in self.seat_roster_tree.selection():
+            self.seat_roster_tree.selection_remove(item)
+        self._build_seat_grid()
+
+    def _toggle_pin_seat(self, row: int, col: int):
+        sub = self._current_subject()
+        if not sub:
+            return
+        sub.ensure_seating()
+        idx = sub.seating[row][col]
+        if idx is None or not (0 <= idx < len(sub.students)):
+            return
+        new_state = not sub.seating_pinned[row][col]
+        sub.seating_pinned[row][col] = new_state
+        action = "Pinned" if new_state else "Unpinned"
+        sub.record_seating_event(f"{action} {sub.students[idx].name} at R{row+1}·C{col+1}")
+        self._refresh_seating_view()
+        self._persist()
+        self.status.set(f"{action} {sub.students[idx].name} at R{row+1}·C{col+1}.")
+
+    def _on_seat_click(self, row: int, col: int):
+        sub = self._current_subject()
+        if not sub:
+            return
+        sub.ensure_seating()
+        if self._swap_active:
+            if self._swap_source is None:
+                self._swap_source = (row, col)
+                self._build_seat_grid()
+                return
+            r0, c0 = self._swap_source
+            if (r0, c0) == (row, col):
+                self._swap_source = None
+                self._build_seat_grid()
+                return
+            a, b = sub.seating[r0][c0], sub.seating[row][col]
+            pa, pb = sub.seating_pinned[r0][c0], sub.seating_pinned[row][col]
+            sub.seating[r0][c0], sub.seating[row][col] = b, a
+            sub.seating_pinned[r0][c0], sub.seating_pinned[row][col] = pb, pa
+            n_a = sub.students[a].name if a is not None and a < len(sub.students) else "Empty"
+            n_b = sub.students[b].name if b is not None and b < len(sub.students) else "Empty"
+            sub.record_seating_event(f"Swapped R{r0+1}·C{c0+1} ({n_a}) ↔ R{row+1}·C{col+1} ({n_b})")
+            self._swap_source = None
+            self._swap_active = False
+            self._refresh_seating_view()
+            self._persist()
+            self.status.set(f"Swapped R{r0+1}·C{c0+1} and R{row+1}·C{col+1}.")
+            return
+
+        if self._pending_student_idx is not None and sub.seating[row][col] is None:
+            idx = self._pending_student_idx
+            if 0 <= idx < len(sub.students):
+                sub.seating[row][col] = idx
+                sub.seating_pinned[row][col] = False
+                sub.record_seating_event(f"Placed {sub.students[idx].name} in R{row+1}·C{col+1}")
+                self._pending_student_idx = None
+                self._highlighted_seat = (row, col)
+                self._refresh_seating_view()
+                self._persist()
+                self.status.set(f"Placed {sub.students[idx].name} at R{row+1}·C{col+1}.")
+
+    def _toggle_swap_mode(self):
+        self._swap_active = not self._swap_active
+        self._swap_source = None
+        self._refresh_seating_view()
+
+    def _unassign_seat(self, row: int, col: int):
+        sub = self._current_subject()
+        if not sub:
+            return
+        idx = sub.seating[row][col]
+        if idx is not None and 0 <= idx < len(sub.students):
+            sub.record_seating_event(f"Unassigned {sub.students[idx].name} from R{row+1}·C{col+1}")
+        sub.seating[row][col] = None
+        sub.seating_pinned[row][col] = False
+        self._refresh_seating_view()
+        self._persist()
+
+    def _on_seat_change(self, row: int, col: int):
+        sub = self._current_subject()
+        if not sub:
+            return
+        sub.ensure_seating()
+        cb = self._seat_combos[row][col]
+        if cb is None:
+            return
+        pick = cb.current() - 1
+        value = pick if pick >= 0 else None
+        old = sub.seating[row][col]
+        if value == old:
+            return
+        if value is not None:  # a student sits in one seat only
+            for r in range(sub.seating_rows):
+                for c in range(sub.seating_cols):
+                    if sub.seating[r][c] == value:
+                        sub.seating[r][c] = None
+                        sub.seating_pinned[r][c] = False
+            sub.record_seating_event(f"Assigned {sub.students[value].name} to R{row+1}·C{col+1}")
+        elif old is not None and 0 <= old < len(sub.students):
+            sub.record_seating_event(f"Unassigned {sub.students[old].name} from R{row+1}·C{col+1}")
+        sub.seating[row][col] = value
+        sub.seating_pinned[row][col] = False
+        self._refresh_seating_view()
+        self._persist()
+
+    def _resize_seating(self):
+        sub = self._current_subject()
+        if not sub:
+            return
+        try:
+            rows, cols = int(self.seat_rows_var.get()), int(self.seat_cols_var.get())
+        except (ValueError, tk.TclError):
+            return
+        rows = max(2, min(12, rows))
+        cols = max(2, min(12, cols))
+        sub.seating_rows, sub.seating_cols = rows, cols
+        sub.ensure_seating()
+        sub.record_seating_event(f"Resized grid to {rows}×{cols}")
+        self._refresh_seating_view()
+        self._persist()
+
+    def _autofill_seating(self):
+        sub = self._current_subject()
+        if not sub:
+            return
+        sub.ensure_seating()
+        free = sub.unassigned_students()
+        placed = 0
+        for r in range(sub.seating_rows):
+            for c in range(sub.seating_cols):
+                if sub.seating[r][c] is None and free:
+                    sub.seating[r][c] = free.pop(0)
+                    placed += 1
+        if placed:
+            sub.record_seating_event(f"Auto-filled {placed} student(s) into empty seats")
+        self._refresh_seating_view()
+        self._persist()
+
+    def _randomize_all_seating(self):
+        sub = self._current_subject()
+        if not sub or not sub.students:
+            return
+        sub.ensure_seating()
+        pinned_students = set()
+        open_coords: List[Tuple[int, int]] = []
+        pinned_count = 0
+        for r in range(sub.seating_rows):
+            for c in range(sub.seating_cols):
+                val = sub.seating[r][c]
+                if sub.seating_pinned[r][c] and val is not None and 0 <= val < len(sub.students):
+                    pinned_students.add(val)
+                    pinned_count += 1
+                else:
+                    sub.seating[r][c] = None
+                    sub.seating_pinned[r][c] = False
+                    open_coords.append((r, c))
+
+        pool = [i for i in range(len(sub.students)) if i not in pinned_students]
+        random.shuffle(pool)
+        random.shuffle(open_coords)
+        placed = 0
+        for (r, c), student_idx in zip(open_coords, pool):
+            sub.seating[r][c] = student_idx
+            placed += 1
+
+        note = f" ({pinned_count} pinned kept)" if pinned_count else ""
+        sub.record_seating_event(f"Randomized {placed} student(s){note}")
+        self._refresh_seating_view()
+        self._persist()
+        self.status.set(f"Randomized {placed} seat(s){note}.")
+
+    def _randomize_empty_seating(self):
+        sub = self._current_subject()
+        if not sub or not sub.students:
+            return
+        sub.ensure_seating()
+        free = sub.unassigned_students()
+        if not free:
+            self.status.set("All students are already seated.")
+            return
+        open_coords = [
+            (r, c)
+            for r in range(sub.seating_rows)
+            for c in range(sub.seating_cols)
+            if sub.seating[r][c] is None
+        ]
+        if not open_coords:
+            messagebox.showinfo("Grid full", "All seats are occupied. Resize the grid or use Randomize seats.")
+            return
+        random.shuffle(free)
+        random.shuffle(open_coords)
+        placed = 0
+        for (r, c), student_idx in zip(open_coords, free):
+            sub.seating[r][c] = student_idx
+            placed += 1
+        sub.record_seating_event(f"Randomly placed {placed} unseated student(s) in open seats")
+        self._refresh_seating_view()
+        self._persist()
+        self.status.set(f"Randomly placed {placed} unseated student(s).")
+
+    def _clear_seating(self):
+        sub = self._current_subject()
+        if not sub:
+            return
+        sub.ensure_seating()
+        pinned_count = sum(1 for row in sub.seating_pinned for flag in row if flag)
+        if pinned_count:
+            msg = f"Clear all unpinned seats? ({pinned_count} pinned seat(s) will stay locked.)"
+        else:
+            msg = "Clear all seat assignments for this class?"
+        if messagebox.askyesno("Clear seating", msg):
+            for r in range(sub.seating_rows):
+                for c in range(sub.seating_cols):
+                    if not sub.seating_pinned[r][c]:
+                        sub.seating[r][c] = None
+            sub.record_seating_event(
+                f"Cleared unpinned seats ({pinned_count} pinned kept)" if pinned_count else "Cleared all seat assignments"
+            )
+            self._refresh_seating_view()
+            self._persist()
+
+    def _clear_seating_log(self):
+        sub = self._current_subject()
+        if sub and sub.seating_history:
+            sub.seating_history.clear()
+            self._refresh_seat_roster_and_log()
+            self._persist()
+
+    # ================================================================ SETTINGS
+    def _build_settings_page(self, page):
+        page.columnconfigure(0, weight=1, uniform="st")
+        page.columnconfigure(1, weight=1, uniform="st")
+        page.rowconfigure(0, weight=1)
+
+        self.var_program, self.var_instructor = tk.StringVar(), tk.StringVar()
+        self.var_semester, self.var_start = tk.StringVar(), tk.StringVar()
+        self.var_exc, self.var_sat = tk.StringVar(), tk.StringVar()
+        self.var_exc_lbl, self.var_sat_lbl = tk.StringVar(), tk.StringVar()
+        self.var_risk_lbl, self.var_weight = tk.StringVar(), tk.StringVar()
+
+        def field(parent, r, c, text, var, hint="", span=1):
+            cell = tk.Frame(parent, bg=C["surface"])
+            cell.grid(row=r, column=c, columnspan=span, sticky="new", padx=(0 if c == 0 else 12, 0), pady=(0, 12))
+            label(cell, text, 9, True, fg=C["muted"]).pack(anchor="w", pady=(0, 4))
+            ttk.Entry(cell, textvariable=var).pack(fill="x")
+            if hint:
+                label(cell, hint, 8, fg="#98A2B3").pack(anchor="w", pady=(3, 0))
+
+        leftcol = tk.Frame(page, bg=C["bg"])
+        leftcol.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+
+        gen = Card(leftcol)
+        gen.pack(fill="x", pady=(0, 14))
+        self._section_head(gen.body, "General")
+        g = tk.Frame(gen.body, bg=C["surface"])
+        g.pack(fill="x")
+        g.columnconfigure(0, weight=1, uniform="g")
+        g.columnconfigure(1, weight=1, uniform="g")
+        field(g, 0, 0, "Program", self.var_program)
+        field(g, 0, 1, "Instructor", self.var_instructor)
+        field(g, 1, 0, "Semester / A.Y.", self.var_semester, span=2)
+        field(g, 2, 0, "Classes start", self.var_start, "YYYY-MM-DD")
+
+        grade = Card(leftcol)
+        grade.pack(fill="x")
+        self._section_head(grade.body, "Performance bands", "Thresholds are fractions of 1, e.g. 0.90 = 90%")
+        g = tk.Frame(grade.body, bg=C["surface"])
+        g.pack(fill="x")
+        g.columnconfigure(0, weight=1, uniform="g")
+        g.columnconfigure(1, weight=1, uniform="g")
+        field(g, 0, 0, "Excellent at or above", self.var_exc)
+        field(g, 0, 1, "Excellent label", self.var_exc_lbl)
+        field(g, 1, 0, "Satisfactory at or above", self.var_sat)
+        field(g, 1, 1, "Satisfactory label", self.var_sat_lbl)
+        field(g, 2, 0, "Attendance weight", self.var_weight, "Grade = semester % × weight")
+        field(g, 2, 1, "Below-threshold label", self.var_risk_lbl)
+
+        rightcol = tk.Frame(page, bg=C["bg"])
+        rightcol.grid(row=0, column=1, sticky="nsew")
+        terms = Card(rightcol)
+        terms.pack(fill="both", expand=True)
+        self._section_head(
+            terms.body, "Terms", "Sessions join the first term ending on/after them.",
+            lambda r: Btn(r, "+ Add term", self._add_term, "primary", small=True).pack(side="right"))
+        self.terms_tree = self._tree(terms.body, ("#", "Term", "Ends on"), (44, 200, 140), height=6)
+        self.terms_tree.bind("<Double-1>", lambda _e: self._edit_term())
+        bar = tk.Frame(terms.body, bg=C["surface"])
+        bar.pack(fill="x", pady=(12, 0))
+        Btn(bar, "Edit", self._edit_term).pack(side="left")
+        Btn(bar, "Remove", self._remove_term, "danger").pack(side="left", padx=8)
+        label(terms.body, "Term changes take effect when you apply settings.", 9, fg=C["muted"]).pack(anchor="w", pady=(12, 0))
+        Btn(rightcol, "Apply settings", self._apply_settings, "primary").pack(anchor="e", pady=(14, 0))
+
+    def _load_settings_into_ui(self):
+        s = self.project.settings
+        for var, val in (
+            (self.var_program, s.program), (self.var_instructor, s.instructor),
+            (self.var_semester, s.semester), (self.var_start, s.classes_start.isoformat()),
+            (self.var_exc, s.excellent_threshold), (self.var_sat, s.satisfactory_threshold),
+            (self.var_exc_lbl, s.excellent_label), (self.var_sat_lbl, s.satisfactory_label),
+            (self.var_risk_lbl, s.atrisk_label), (self.var_weight, s.attendance_weight),
+        ):
+            var.set(val)
+        self.terms_tree.delete(*self.terms_tree.get_children())
+        for t in s.terms:
+            self._insert_term_row(t.name, t.ends_on.isoformat())
+        self.side_info.configure(text=f"{s.program}\n{s.semester}\n{s.instructor}")
+
+    def _insert_term_row(self, name, ends, iid=None):
+        n = len(self.terms_tree.get_children()) + 1
+        self.terms_tree.insert("", tk.END, values=(n, name, ends))
+
+    def _renumber_terms(self):
+        for n, iid in enumerate(self.terms_tree.get_children(), 1):
+            vals = list(self.terms_tree.item(iid, "values"))
+            vals[0] = n
+            self.terms_tree.item(iid, values=vals)
+
+    def _term_form(self, name="", ends="", editing_iid=None):
+        taken = {
+            self.terms_tree.item(i, "values")[1].lower()
+            for i in self.terms_tree.get_children() if i != editing_iid
+        }
+
+        def check(d):
+            if d["name"].lower() in taken:
+                return f"A term named “{d['name']}” already exists."
+
+        return ask_form(
+            self, "Edit term" if editing_iid else "Add term",
+            [
+                dict(key="name", label="Term name", required=True, value=name, group="t", hint="e.g. PRELIM"),
+                dict(key="ends", label="Ends on", kind="date", required=True, group="t", value=ends or None),
+            ],
+            validate=check, submit="Save changes" if editing_iid else "Add term",
+        )
+
+    def _add_term(self):
+        res = self._term_form()
+        if res:
+            self._insert_term_row(res["name"], res["ends"].isoformat())
+
+    def _edit_term(self):
+        sel = self.terms_tree.selection()
+        if not sel:
+            return
+        _n, name, ends = self.terms_tree.item(sel[0], "values")
+        res = self._term_form(name, ends, editing_iid=sel[0])
+        if res:
+            self.terms_tree.item(sel[0], values=(_n, res["name"], res["ends"].isoformat()))
+
+    def _remove_term(self):
+        sel = self.terms_tree.selection()
+        if sel:
+            self.terms_tree.delete(sel[0])
+            self._renumber_terms()
+
+    def _apply_settings(self):
+        try:
+            s = self.project.settings
+            terms = [
+                Term(self.terms_tree.item(i, "values")[1],
+                     datetime.strptime(self.terms_tree.item(i, "values")[2], "%Y-%m-%d").date())
+                for i in self.terms_tree.get_children()
+            ]
+            if not terms:
+                messagebox.showerror("Terms", "At least one term is required.")
+                return
+            s.program, s.instructor = self.var_program.get().strip(), self.var_instructor.get().strip()
+            s.semester = self.var_semester.get().strip()
+            s.classes_start = datetime.strptime(self.var_start.get().strip(), "%Y-%m-%d").date()
+            s.excellent_threshold = float(self.var_exc.get())
+            s.satisfactory_threshold = float(self.var_sat.get())
+            s.excellent_label = self.var_exc_lbl.get().strip() or "Excellent"
+            s.satisfactory_label = self.var_sat_lbl.get().strip() or "Satisfactory"
+            s.atrisk_label = self.var_risk_lbl.get().strip() or "At Risk"
+            s.attendance_weight = float(self.var_weight.get())
+            terms.sort(key=lambda t: t.ends_on)
+            s.terms = terms
+            self.project.regenerate_all_schedules(force=True)
+            self._refresh_all()
+            self.status.set("Settings applied and schedules regenerated.")
+        except Exception as e:
+            messagebox.showerror("Settings error", str(e))
+
+    # ================================================================ FILE / GLOBAL
+    def _refresh_all(self):
+        self._load_settings_into_ui()
+        self._refresh_subject_combo()
+        self._refresh_subject_tree()
+        self._load_students_for_current()
+        self._refresh_holidays()
+        self._refresh_attendance()
+        self._refresh_seating()
+        self._refresh_overview()
+        self._persist()
+
+    def _new_project(self):
+        if messagebox.askyesno("New", "Start a new project? Unsaved changes will be lost."):
+            self.project = default_project()
+            self.json_path = None
+            self.current_subject_idx = 0
+            self._prefer_open = True
+            self._refresh_all()
+            self.status.set("New project created.")
+
+    def _open_json(self):
+        path = filedialog.askopenfilename(title="Open project JSON",
+                                          filetypes=[("JSON", "*.json"), ("All", "*.*")])
+        if not path:
+            return
+        try:
+            self.project = AttendanceProject.load_json(path)
+            self.json_path = path
+            self.current_subject_idx = 0
+            self._prefer_open = True
+            self._refresh_all()
+            self.status.set(f"Opened {path}")
+        except Exception as e:
+            messagebox.showerror("Open failed", str(e))
+
+    def _save_json(self):
+        if not self.json_path:
+            return self._save_json_as()
+        try:
+            self.project.save_json(self.json_path)
+            self.status.set(f"Saved {self.json_path}")
+        except Exception as e:
+            messagebox.showerror("Save failed", str(e))
+
+    def _save_json_as(self):
+        path = filedialog.asksaveasfilename(title="Save project JSON", defaultextension=".json",
+                                            filetypes=[("JSON", "*.json")])
+        if path:
+            self.json_path = path
+            self._save_json()
+
+    def _preview_excel(self):
+        try:
+            for sub in self.project.subjects:
+                if not sub.sessions:
+                    self.project.generate_sessions_for(sub, force=True)
+            if self._preview_win is not None and self._preview_win.winfo_exists():
+                self._preview_win.refresh_workbook()
+                self._preview_win.lift()
+                self._preview_win.focus_force()
+                return
+            self._preview_win = ExcelPreviewDialog(self, self.project, on_export=self._export_excel)
+            self.status.set("Opened Excel workbook preview.")
+        except Exception as e:
+            traceback.print_exc()
+            messagebox.showerror("Preview failed", str(e))
+
+    def _export_excel(self):
+        path = filedialog.asksaveasfilename(
+            title="Export Excel spreadsheet", defaultextension=".xlsx",
+            filetypes=[("Excel", "*.xlsx")], initialfile="Attendance_Performance.xlsx")
+        if not path:
+            return
+        try:
+            for sub in self.project.subjects:
+                if not sub.sessions:
+                    self.project.generate_sessions_for(sub, force=True)
+            export_to_excel(self.project, path)
+            self.status.set(f"Exported {path}")
+            messagebox.showinfo("Export", f"Spreadsheet saved to:\n{path}")
+        except Exception as e:
+            traceback.print_exc()
+            messagebox.showerror("Export failed", str(e))
+
+    def _regen_schedules(self):
+        self.project.regenerate_all_schedules(force=True)
+        self._refresh_attendance()
+        self._refresh_overview()
+        self._persist()
+        self.status.set("All schedules regenerated.")
+
+    def _on_f1(self, _e=None):
+        self._open_guide(self.current_page)
+        return "break"
+
+    def _on_escape_main(self, _e=None):
+        if self._swap_active or self._pending_student_idx is not None or self._highlighted_seat is not None:
+            self._swap_active = False
+            self._swap_source = None
+            self._pending_student_idx = None
+            self._highlighted_seat = None
+            if self.current_page == "seating":
+                self._refresh_seating_view()
+
+    def _open_guide(self, topic: Optional[str] = None):
+        target = topic or self.current_page or "quickstart"
+        if self._guide_win is not None and self._guide_win.winfo_exists():
+            self._guide_win.select_topic(target)
+            self._guide_win.lift()
+            self._guide_win.focus_force()
+            return
+        self._guide_win = GuideDialog(self, initial_topic=target)
+
+    def _show_about(self):
+        messagebox.showinfo(
+            "How terms & performance work",
+            "1. Define any number of terms with end dates in Settings.\n"
+            "2. Each session is assigned to the first term whose end date is on or after it.\n"
+            "3. Term % = present marks / sessions held in that term.\n"
+            "4. Semester % = total present / total held sessions.\n"
+            "5. Status bands use your thresholds.\n"
+            "6. Attendance grade = Semester % × weight (default 10%).\n\n"
+            "No-class dates are skipped; later sessions shift forward.\n\n"
+            "Tip: Press F1 anywhere for the full Rollbook User Guide.",
+        )
+
+
+def main():
+    if sys.platform == "win32":  # crisp text on high-DPI Windows displays
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    AttendanceApp().mainloop()
+
+
+if __name__ == "__main__":
+    main()

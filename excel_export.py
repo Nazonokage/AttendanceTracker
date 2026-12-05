@@ -1,0 +1,537 @@
+"""
+Generate a full Attendance & Performance spreadsheet modeled after
+College-Attendance-Sheet-ICC-Updated.xlsx with flexible terms and formulas.
+"""
+
+from __future__ import annotations
+from datetime import date
+from typing import Optional
+from openpyxl import Workbook
+from openpyxl.styles import (
+    Font, Fill, PatternFill, Alignment, Border, Side, NamedStyle, numbers
+)
+from openpyxl.utils import get_column_letter
+from openpyxl.formatting.rule import FormulaRule, CellIsRule
+from openpyxl.worksheet.datavalidation import DataValidation
+
+from models import AttendanceProject, Subject, Settings
+
+
+# Colors
+YELLOW = PatternFill("solid", fgColor="FFFF99")
+HEADER_FILL = PatternFill("solid", fgColor="1F4E79")
+HEADER_FONT = Font(name="Arial", bold=True, color="FFFFFF", size=11)
+TITLE_FONT = Font(name="Arial", bold=True, size=14, color="1F4E79")
+SUBTITLE_FONT = Font(name="Arial", bold=True, size=11)
+NORMAL = Font(name="Arial", size=10)
+BLUE_INPUT = Font(name="Arial", size=10, color="0000FF")
+THIN = Border(
+    left=Side(style="thin"),
+    right=Side(style="thin"),
+    top=Side(style="thin"),
+    bottom=Side(style="thin"),
+)
+CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
+LEFT = Alignment(horizontal="left", vertical="center")
+
+
+def _pct_format(cell):
+    cell.number_format = "0.0%"
+
+
+def _write_settings(wb: Workbook, project: AttendanceProject):
+    ws = wb.create_sheet("Settings")
+    s = project.settings
+
+    ws["A1"] = "ATTENDANCE & PERFORMANCE TRACKER - SETTINGS (shared by all subjects)"
+    ws["A1"].font = TITLE_FONT
+    ws.merge_cells("A1:G1")
+
+    ws["A2"] = "Yellow cells with blue text are yours to edit. Everything else calculates automatically."
+    ws["A2"].font = Font(name="Arial", italic=True, size=9)
+
+    # GENERAL
+    ws["A4"] = "GENERAL"
+    ws["A4"].font = SUBTITLE_FONT
+    ws["A5"] = "Program"
+    ws["B5"] = s.program
+    ws["B5"].font = BLUE_INPUT
+    ws["B5"].fill = YELLOW
+
+    ws["A6"] = "Instructor"
+    ws["B6"] = s.instructor
+    ws["B6"].font = BLUE_INPUT
+    ws["B6"].fill = YELLOW
+
+    ws["A7"] = "Semester / School Year"
+    ws["B7"] = s.semester
+    ws["B7"].font = BLUE_INPUT
+    ws["B7"].fill = YELLOW
+
+    ws["A8"] = "Classes start on"
+    ws["B8"] = s.classes_start
+    ws["B8"].number_format = "YYYY-MM-DD"
+    ws["B8"].font = BLUE_INPUT
+    ws["B8"].fill = YELLOW
+
+    # TERMS
+    ws["A10"] = "TERMS (each class date goes to the first term whose end date is on or after it)"
+    ws["A10"].font = SUBTITLE_FONT
+    ws["A11"] = "Term name"
+    ws["B11"] = "Ends on"
+    ws["A11"].font = Font(name="Arial", bold=True)
+    ws["B11"].font = Font(name="Arial", bold=True)
+
+    for i, term in enumerate(s.terms):
+        row = 12 + i
+        ws.cell(row, 1, term.name).font = BLUE_INPUT
+        ws.cell(row, 1).fill = YELLOW
+        cell = ws.cell(row, 2, term.ends_on)
+        cell.number_format = "YYYY-MM-DD"
+        cell.font = BLUE_INPUT
+        cell.fill = YELLOW
+
+    # THRESHOLDS
+    start = 12 + len(s.terms) + 2
+    ws.cell(start, 1, "PERFORMANCE THRESHOLDS").font = SUBTITLE_FONT
+    ws.cell(start + 1, 1, "Excellent: at or above")
+    c = ws.cell(start + 1, 2, s.excellent_threshold)
+    c.font = BLUE_INPUT
+    c.fill = YELLOW
+    c.number_format = "0%"
+    ws.cell(start + 2, 1, "Satisfactory: at or above")
+    c = ws.cell(start + 2, 2, s.satisfactory_threshold)
+    c.font = BLUE_INPUT
+    c.fill = YELLOW
+    c.number_format = "0%"
+    ws.cell(start + 3, 1, "Label for top band")
+    ws.cell(start + 3, 2, s.excellent_label).font = BLUE_INPUT
+    ws.cell(start + 3, 2).fill = YELLOW
+    ws.cell(start + 4, 1, "Label for middle band")
+    ws.cell(start + 4, 2, s.satisfactory_label).font = BLUE_INPUT
+    ws.cell(start + 4, 2).fill = YELLOW
+    ws.cell(start + 5, 1, "Label for bottom band")
+    ws.cell(start + 5, 2, s.atrisk_label).font = BLUE_INPUT
+    ws.cell(start + 5, 2).fill = YELLOW
+
+    # GRADING
+    g = start + 7
+    ws.cell(g, 1, "GRADING").font = SUBTITLE_FONT
+    ws.cell(g + 1, 1, "Attendance weight in final grade")
+    c = ws.cell(g + 1, 2, s.attendance_weight)
+    c.font = BLUE_INPUT
+    c.fill = YELLOW
+    c.number_format = "0%"
+
+    # SUBJECTS list
+    sub_start = g + 3
+    ws.cell(sub_start, 1, "SUBJECTS").font = SUBTITLE_FONT
+    headers = ["#", "Subject name", "Section / year", "Meeting day 1", "Meeting day 2", "Meeting day 3", "Class time"]
+    for col, h in enumerate(headers, 1):
+        cell = ws.cell(sub_start + 1, col, h)
+        cell.fill = HEADER_FILL
+        cell.font = HEADER_FONT
+
+    for i, sub in enumerate(project.subjects):
+        row = sub_start + 2 + i
+        ws.cell(row, 1, i + 1)
+        ws.cell(row, 2, sub.name).font = BLUE_INPUT
+        ws.cell(row, 2).fill = YELLOW
+        ws.cell(row, 3, sub.section).font = BLUE_INPUT
+        ws.cell(row, 3).fill = YELLOW
+        for j, day in enumerate(sub.meeting_days[:3]):
+            ws.cell(row, 4 + j, day).font = BLUE_INPUT
+            ws.cell(row, 4 + j).fill = YELLOW
+        ws.cell(row, 7, sub.time_schedule).font = BLUE_INPUT
+        ws.cell(row, 7).fill = YELLOW
+
+    # column widths
+    ws.column_dimensions["A"].width = 32
+    ws.column_dimensions["B"].width = 36
+    ws.column_dimensions["C"].width = 16
+    for col in range(4, 7):
+        ws.column_dimensions[get_column_letter(col)].width = 14
+    ws.column_dimensions["G"].width = 20
+
+
+def _write_no_class(wb: Workbook, project: AttendanceProject):
+    ws = wb.create_sheet("No-Class Dates")
+    ws["A1"] = "NO-CLASS DATES (holidays, suspensions, breaks)"
+    ws["A1"].font = TITLE_FONT
+    ws.merge_cells("A1:D1")
+    ws["A2"] = "Dates listed here are skipped on every subject sheet. Use To for a range (leave blank for a single day)."
+    ws["A2"].font = Font(name="Arial", italic=True, size=9)
+
+    for col, h in enumerate(["From", "To (optional)", "Reason"], 1):
+        cell = ws.cell(4, col, h)
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
+
+    for i, r in enumerate(project.no_class_dates):
+        row = 5 + i
+        c1 = ws.cell(row, 1, r.from_date)
+        c1.number_format = "YYYY-MM-DD"
+        c1.font = BLUE_INPUT
+        c1.fill = YELLOW
+        if r.to_date:
+            c2 = ws.cell(row, 2, r.to_date)
+            c2.number_format = "YYYY-MM-DD"
+            c2.font = BLUE_INPUT
+            c2.fill = YELLOW
+        else:
+            ws.cell(row, 2, "").fill = YELLOW
+            ws.cell(row, 2).font = BLUE_INPUT
+        ws.cell(row, 3, r.reason).font = BLUE_INPUT
+        ws.cell(row, 3).fill = YELLOW
+
+    # empty rows for more entries
+    for i in range(len(project.no_class_dates), 20):
+        row = 5 + i
+        for col in range(1, 4):
+            ws.cell(row, col).fill = YELLOW
+            ws.cell(row, col).font = BLUE_INPUT
+
+    ws.column_dimensions["A"].width = 14
+    ws.column_dimensions["B"].width = 14
+    ws.column_dimensions["C"].width = 45
+
+
+def _write_overview(wb: Workbook, project: AttendanceProject):
+    ws = wb.create_sheet("Overview")
+    s = project.settings
+
+    ws["A1"] = "ATTENDANCE OVERVIEW - ALL SUBJECTS"
+    ws["A1"].font = TITLE_FONT
+    ws.merge_cells("A1:N1")
+
+    ws["A2"] = f"PROGRAM: {s.program}   |   INSTRUCTOR: {s.instructor}   |   {s.semester}"
+    ws["A2"].font = SUBTITLE_FONT
+    ws.merge_cells("A2:N2")
+
+    headers = [
+        "#", "SUBJECT", "SECTION", "MEETS", "TIME", "STUDENTS",
+    ]
+    # term columns
+    for t in s.terms:
+        headers.append(t.name)
+    headers += ["SEMESTER AVG %", s.excellent_label, s.satisfactory_label, s.atrisk_label, "SESSIONS HELD"]
+
+    for col, h in enumerate(headers, 1):
+        cell = ws.cell(4, col, h)
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
+        cell.alignment = CENTER
+        cell.border = THIN
+
+    for i, sub in enumerate(project.subjects):
+        row = 5 + i
+        meets = "/".join(sub.meeting_days)
+        avgs = project.class_term_averages(sub)
+        counts = project.status_counts(sub)
+        held = project.sessions_held_count(sub)
+
+        values = [
+            i + 1,
+            sub.name,
+            sub.section,
+            meets,
+            sub.time_schedule or "—",
+            len(sub.students),
+        ]
+        for t in s.terms:
+            values.append(avgs.get(t.name))
+        values.append(avgs.get("SEMESTER"))
+        values.append(counts.get(s.excellent_label, 0))
+        values.append(counts.get(s.satisfactory_label, 0))
+        values.append(counts.get(s.atrisk_label, 0))
+        values.append(held)
+
+        for col, val in enumerate(values, 1):
+            cell = ws.cell(row, col, val if val is not None else "")
+            cell.border = THIN
+            cell.alignment = CENTER
+            cell.font = NORMAL
+            # percent columns
+            term_start = 7
+            term_end = 6 + len(s.terms) + 1  # includes semester
+            if term_start <= col <= term_end and isinstance(val, float):
+                cell.number_format = "0.0%"
+
+    # average row
+    avg_row = 5 + len(project.subjects)
+    ws.cell(avg_row, 1, "").border = THIN
+    ws.cell(avg_row, 2, "AVERAGE OF SUBJECTS WITH RECORDS").font = Font(name="Arial", bold=True)
+    ws.cell(avg_row, 2).border = THIN
+
+    # simple averages for term columns
+    for col_offset, t in enumerate(s.terms):
+        col = 7 + col_offset
+        vals = []
+        for sub in project.subjects:
+            a = project.class_term_averages(sub).get(t.name)
+            if a is not None:
+                vals.append(a)
+        avg = sum(vals) / len(vals) if vals else None
+        cell = ws.cell(avg_row, col, avg if avg is not None else "")
+        cell.border = THIN
+        cell.alignment = CENTER
+        if avg is not None:
+            cell.number_format = "0.0%"
+
+    # semester avg
+    sem_col = 7 + len(s.terms)
+    vals = []
+    for sub in project.subjects:
+        a = project.class_term_averages(sub).get("SEMESTER")
+        if a is not None:
+            vals.append(a)
+    avg = sum(vals) / len(vals) if vals else None
+    cell = ws.cell(avg_row, sem_col, avg if avg is not None else "")
+    cell.border = THIN
+    cell.alignment = CENTER
+    if avg is not None:
+        cell.number_format = "0.0%"
+
+    for col in range(1, len(headers) + 1):
+        ws.column_dimensions[get_column_letter(col)].width = 14
+    ws.column_dimensions["B"].width = 38
+
+
+def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subject, index: int):
+    s = project.settings
+    # keep tab name short
+    tab_name = subject.name[:28] if subject.name else f"Subject {index + 1}"
+    # avoid duplicate names
+    existing = set(wb.sheetnames)
+    base = tab_name
+    n = 1
+    while tab_name in existing:
+        tab_name = f"{base[:25]}_{n}"
+        n += 1
+
+    ws = wb.create_sheet(tab_name)
+
+    # Header block
+    ws["A1"] = "ATTENDANCE & PERFORMANCE RECORD"
+    ws["A1"].font = TITLE_FONT
+    ws.merge_cells("A1:J1")
+
+    ws["A2"] = "COURSE / SUBJECT"
+    ws["B2"] = subject.name
+    ws["B2"].font = BLUE_INPUT
+    ws["B2"].fill = YELLOW
+    ws.merge_cells("B2:D2")
+
+    ws["A3"] = "SECTION / YEAR"
+    ws["B3"] = subject.section
+    ws["B3"].font = BLUE_INPUT
+    ws["B3"].fill = YELLOW
+
+    ws["A4"] = "INSTRUCTOR"
+    ws["B4"] = s.instructor
+    ws["B4"].font = BLUE_INPUT
+    ws["B4"].fill = YELLOW
+
+    ws["A5"] = "SEMESTER"
+    ws["B5"] = s.semester
+    ws["B5"].font = BLUE_INPUT
+    ws["B5"].fill = YELLOW
+
+    ws["F2"] = "MEETING DAYS"
+    ws["G2"] = " / ".join(subject.meeting_days)
+    ws["G2"].font = BLUE_INPUT
+    ws["G2"].fill = YELLOW
+
+    ws["F3"] = "CLASS TIME"
+    ws["G3"] = subject.time_schedule or "—"
+    ws["G3"].font = BLUE_INPUT
+    ws["G3"].fill = YELLOW
+
+    ws["F4"] = "LEGEND"
+    ws["G4"] = "1 = PRESENT   0 = ABSENT   Blank = no class"
+    ws["G4"].font = Font(name="Arial", size=9)
+
+    # ---- Term summary header row ----
+    # Columns: No | Name | term%... | TOTAL PRESENT | SESSIONS HELD | SEMESTER % | ATT GRADE | STATUS | then session columns
+    term_names = [t.name for t in s.terms]
+    summary_headers = ["No.", "NAME OF STUDENTS"] + term_names + [
+        "TOTAL PRESENT", "SESSIONS HELD", "SEMESTER %",
+        f"ATTENDANCE GRADE (out of {s.attendance_weight*100:.0f}%)", "STATUS"
+    ]
+    first_session_col = len(summary_headers) + 1
+
+    # --- Session meta rows ---
+    meta_start_col = first_session_col
+    for si, sess in enumerate(subject.sessions):
+        col = meta_start_col + si
+        # term
+        ws.cell(6, col, sess.term_name).font = Font(name="Arial", bold=True, size=8)
+        ws.cell(6, col).alignment = CENTER
+        ws.cell(6, col).border = THIN
+        # date
+        c = ws.cell(7, col, sess.date)
+        c.number_format = "YYYY-MM-DD"
+        c.font = Font(name="Arial", size=8)
+        c.alignment = CENTER
+        c.border = THIN
+        # day
+        ws.cell(8, col, sess.day_name).font = Font(name="Arial", size=8)
+        ws.cell(8, col).alignment = CENTER
+        ws.cell(8, col).border = THIN
+        # held indicator
+        held_val = 1 if (sess.held or any(v is not None for v in sess.marks.values())) else 0
+        ws.cell(9, col, held_val).font = Font(name="Arial", size=8)
+        ws.cell(9, col).alignment = CENTER
+        ws.cell(9, col).border = THIN
+
+    # Labels for meta rows
+    ws.cell(6, 1, "TERM").font = Font(name="Arial", bold=True, size=9)
+    ws.cell(7, 1, "DATE").font = Font(name="Arial", bold=True, size=9)
+    ws.cell(8, 1, "DAY").font = Font(name="Arial", bold=True, size=9)
+    ws.cell(9, 1, "CLASS HELD?").font = Font(name="Arial", bold=True, size=9)
+
+    # Student header row
+    student_header_row = 10
+    for col, h in enumerate(summary_headers, 1):
+        cell = ws.cell(student_header_row, col, h)
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
+        cell.alignment = CENTER
+        cell.border = THIN
+
+    # Session number headers
+    for si in range(len(subject.sessions)):
+        col = first_session_col + si
+        cell = ws.cell(student_header_row, col, si + 1)
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
+        cell.alignment = CENTER
+        cell.border = THIN
+
+    # Student data rows
+    for i, student in enumerate(subject.students):
+        row = student_header_row + 1 + i
+        stats = project.student_term_stats(subject, i)
+
+        ws.cell(row, 1, i + 1).border = THIN
+        ws.cell(row, 1).alignment = CENTER
+        name_cell = ws.cell(row, 2, student.name)
+        name_cell.border = THIN
+        name_cell.font = BLUE_INPUT
+        name_cell.fill = YELLOW
+
+        # term %
+        for ti, t in enumerate(s.terms):
+            col = 3 + ti
+            pct = stats["terms"][t.name]["pct"]
+            cell = ws.cell(row, col, pct if pct is not None else "")
+            cell.border = THIN
+            cell.alignment = CENTER
+            if pct is not None:
+                cell.number_format = "0.0%"
+
+        # totals
+        col = 3 + len(s.terms)
+        ws.cell(row, col, stats["total_present"]).border = THIN
+        ws.cell(row, col).alignment = CENTER
+        col += 1
+        ws.cell(row, col, stats["total_held"]).border = THIN
+        ws.cell(row, col).alignment = CENTER
+        col += 1
+        cell = ws.cell(row, col, stats["semester_pct"] if stats["semester_pct"] is not None else "")
+        cell.border = THIN
+        cell.alignment = CENTER
+        if stats["semester_pct"] is not None:
+            cell.number_format = "0.0%"
+        col += 1
+        cell = ws.cell(row, col, stats["attendance_grade"] if stats["attendance_grade"] is not None else "")
+        cell.border = THIN
+        cell.alignment = CENTER
+        if stats["attendance_grade"] is not None:
+            cell.number_format = "0.00"
+        col += 1
+        status_cell = ws.cell(row, col, stats["status"])
+        status_cell.border = THIN
+        status_cell.alignment = CENTER
+        # color status
+        if stats["status"] == s.excellent_label:
+            status_cell.fill = PatternFill("solid", fgColor="C6EFCE")
+        elif stats["status"] == s.atrisk_label:
+            status_cell.fill = PatternFill("solid", fgColor="FFC7CE")
+        elif stats["status"] == s.satisfactory_label:
+            status_cell.fill = PatternFill("solid", fgColor="FFEB9C")
+
+        # session marks
+        for si, sess in enumerate(subject.sessions):
+            col = first_session_col + si
+            mark = sess.marks.get(i)
+            cell = ws.cell(row, col, mark if mark is not None else "")
+            cell.border = THIN
+            cell.alignment = CENTER
+            cell.font = BLUE_INPUT
+            if mark is not None:
+                cell.fill = YELLOW
+
+    # Class average row
+    avg_row = student_header_row + 1 + len(subject.students)
+    ws.cell(avg_row, 2, "CLASS AVERAGE").font = Font(name="Arial", bold=True)
+    avgs = project.class_term_averages(subject)
+    for ti, t in enumerate(s.terms):
+        col = 3 + ti
+        pct = avgs.get(t.name)
+        cell = ws.cell(avg_row, col, pct if pct is not None else "")
+        cell.font = Font(name="Arial", bold=True)
+        cell.border = THIN
+        cell.alignment = CENTER
+        if pct is not None:
+            cell.number_format = "0.0%"
+    sem_col = 3 + len(s.terms) + 2  # SEMESTER %
+    pct = avgs.get("SEMESTER")
+    cell = ws.cell(avg_row, sem_col, pct if pct is not None else "")
+    cell.font = Font(name="Arial", bold=True)
+    cell.border = THIN
+    cell.alignment = CENTER
+    if pct is not None:
+        cell.number_format = "0.0%"
+
+    # Column widths
+    ws.column_dimensions["A"].width = 6
+    ws.column_dimensions["B"].width = 28
+    for col in range(3, first_session_col):
+        ws.column_dimensions[get_column_letter(col)].width = 12
+    for col in range(first_session_col, first_session_col + len(subject.sessions)):
+        ws.column_dimensions[get_column_letter(col)].width = 5
+
+    # freeze panes: freeze name column and header
+    ws.freeze_panes = "C11"
+
+
+def build_workbook(project: AttendanceProject) -> Workbook:
+    """Build and return the full openpyxl Workbook without saving to disk."""
+    wb = Workbook()
+    default = wb.active
+    wb.remove(default)
+
+    _write_overview(wb, project)
+    _write_settings(wb, project)
+    _write_no_class(wb, project)
+
+    for i, sub in enumerate(project.subjects):
+        if not sub.sessions:
+            project.generate_sessions_for(sub, force=True)
+        _write_subject_sheet(wb, project, sub, i)
+
+    # Preferred order: Overview, Settings, No-Class Dates, then subjects
+    preferred = ["Overview", "Settings", "No-Class Dates"]
+    for i, name in enumerate(preferred):
+        if name in wb.sheetnames:
+            wb.move_sheet(name, offset=i - wb.sheetnames.index(name))
+
+    return wb
+
+
+def export_to_excel(project: AttendanceProject, path: str) -> str:
+    """Build and save the full workbook. Returns the path."""
+    wb = build_workbook(project)
+    wb.save(path)
+    return path
