@@ -129,59 +129,89 @@ class Session:
 class Subject:
     name: str
     section: str = ""
+    year_level: str = ""
     meeting_days: List[str] = field(default_factory=lambda: ["Mon", "Wed"])  # up to 3
     start_time: str = ""
     end_time: str = ""
+    # One entry per weekly meeting: {day, start_time, end_time}.
+    # Legacy subjects are upgraded from meeting_days/start_time/end_time on load.
+    meeting_schedule: List[Dict[str, str]] = field(default_factory=list)
     created_on: Optional[date] = None
     students: List[Student] = field(default_factory=list)
     sessions: List[Session] = field(default_factory=list)
     # seating: list of rows, each row is list of student indices or None
+    # seating_layout: per-row seat groups, e.g. [[3, 3], [5, 4]]
     seating_rows: int = 5
     seating_cols: int = 6
+    seating_layout: List[List[int]] = field(default_factory=list)
     seating: List[List[Optional[int]]] = field(default_factory=list)
     seating_pinned: List[List[bool]] = field(default_factory=list)
     seating_history: List[Dict[str, str]] = field(default_factory=list)
 
     @property
     def time_schedule(self) -> str:
+        if self.meeting_schedule:
+            return "; ".join(
+                f"{m.get('day', '')} {m.get('start_time', '')}".strip()
+                + (f"–{m['end_time']}" if m.get("end_time") else "")
+                for m in self.meeting_schedule
+            )
         s, e = self.start_time.strip(), self.end_time.strip()
         if s and e:
             return f"{s} – {e}"
         return s or e
 
-    def ensure_seating(self):
-        rows = max(1, int(self.seating_rows or 5))
-        cols = max(1, int(self.seating_cols or 6))
-        self.seating_rows, self.seating_cols = rows, cols
-        if not self.seating:
-            self.seating = [[None] * cols for _ in range(rows)]
-        else:
-            # Normalize dimensions without wiping valid existing assignments
-            normalized: List[List[Optional[int]]] = []
-            seen: set[int] = set()
-            n_students = len(self.students)
-            for r in range(rows):
-                src = self.seating[r] if r < len(self.seating) else []
-                new_row: List[Optional[int]] = []
-                for c in range(cols):
-                    val = src[c] if c < len(src) else None
-                    if isinstance(val, int) and 0 <= val < n_students and val not in seen:
-                        seen.add(val)
-                        new_row.append(val)
-                    else:
-                        new_row.append(None)
-                normalized.append(new_row)
-            self.seating = normalized
+    @property
+    def class_info(self) -> str:
+        return " · ".join(part for part in (self.year_level.strip(), self.section.strip()) if part)
 
-        pinned_norm: List[List[bool]] = []
-        for r in range(rows):
-            src_p = self.seating_pinned[r] if r < len(self.seating_pinned) else []
-            p_row: List[bool] = []
-            for c in range(cols):
-                is_p = bool(src_p[c]) if c < len(src_p) else False
-                p_row.append(is_p and self.seating[r][c] is not None)
-            pinned_norm.append(p_row)
-        self.seating_pinned = pinned_norm
+    def ensure_seating(self):
+        if not self.seating_layout:
+            rows = max(1, int(self.seating_rows or 5))
+            cols = max(1, int(self.seating_cols or 6))
+            self.seating_layout = [[cols] for _ in range(rows)]
+        else:
+            clean_layout = []
+            for groups in self.seating_layout:
+                valid_groups = [int(n) for n in groups if str(n).isdigit() and 1 <= int(n) <= 12]
+                if valid_groups and sum(valid_groups) <= 12:
+                    clean_layout.append(valid_groups)
+            self.seating_layout = clean_layout or [[6] for _ in range(max(1, int(self.seating_rows or 5)))]
+
+        self.seating_rows = len(self.seating_layout)
+        self.seating_cols = max(sum(groups) for groups in self.seating_layout)
+        old_seating = self.seating
+        old_pinned = self.seating_pinned
+        old_seats = [
+            (val, bool(old_pinned[r][c]) if r < len(old_pinned) and c < len(old_pinned[r]) else False)
+            for r, row in enumerate(old_seating)
+            for c, val in enumerate(row)
+            if isinstance(val, int) and 0 <= val < len(self.students)
+        ]
+
+        normalized = [[None] * sum(groups) for groups in self.seating_layout]
+        pinned_norm = [[False] * len(row) for row in normalized]
+        seen: set[int] = set()
+        for r, row in enumerate(normalized):
+            source = old_seating[r] if r < len(old_seating) else []
+            source_p = old_pinned[r] if r < len(old_pinned) else []
+            for c in range(len(row)):
+                val = source[c] if c < len(source) else None
+                if isinstance(val, int) and 0 <= val < len(self.students) and val not in seen:
+                    row[c] = val
+                    pinned_norm[r][c] = bool(source_p[c]) if c < len(source_p) else False
+                    seen.add(val)
+        for val, was_pinned in old_seats:
+            if val in seen:
+                continue
+            target = next(((r, c) for r, row in enumerate(normalized) for c, seat in enumerate(row) if seat is None), None)
+            if target is None:
+                break
+            r, c = target
+            normalized[r][c] = val
+            pinned_norm[r][c] = was_pinned
+            seen.add(val)
+        self.seating, self.seating_pinned = normalized, pinned_norm
 
     def seat_for_student(self, student_idx: int) -> Optional[tuple[int, int]]:
         """Return (row, col) for a seated student, or None if unassigned."""
@@ -209,14 +239,17 @@ class Subject:
         return {
             "name": self.name,
             "section": self.section,
+            "year_level": self.year_level,
             "meeting_days": self.meeting_days,
             "start_time": self.start_time,
             "end_time": self.end_time,
+            "meeting_schedule": self.meeting_schedule,
             "created_on": _date_str(self.created_on),
             "students": [s.to_dict() for s in self.students],
             "sessions": [s.to_dict() for s in self.sessions],
             "seating_rows": self.seating_rows,
             "seating_cols": self.seating_cols,
+            "seating_layout": self.seating_layout,
             "seating": self.seating,
             "seating_pinned": self.seating_pinned,
             "seating_history": self.seating_history,
@@ -224,17 +257,25 @@ class Subject:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Subject":
+        schedule = data.get("meeting_schedule") or [
+            {"day": day, "start_time": data.get("start_time", ""),
+             "end_time": data.get("end_time", "")}
+            for day in data.get("meeting_days", ["Mon", "Wed"])
+        ]
         sub = cls(
             name=data["name"],
             section=data.get("section", ""),
+            year_level=data.get("year_level", ""),
             meeting_days=data.get("meeting_days", ["Mon", "Wed"]),
             start_time=data.get("start_time", ""),
             end_time=data.get("end_time", ""),
+            meeting_schedule=schedule,
             created_on=_parse_date(data.get("created_on")),
             students=[Student.from_dict(s) for s in data.get("students", [])],
             sessions=[Session.from_dict(s) for s in data.get("sessions", [])],
             seating_rows=data.get("seating_rows", 5),
             seating_cols=data.get("seating_cols", 6),
+            seating_layout=data.get("seating_layout", []),
             seating=data.get("seating", []),
             seating_pinned=data.get("seating_pinned", []),
             seating_history=list(data.get("seating_history", [])),

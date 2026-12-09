@@ -22,7 +22,7 @@ from models import (
 )
 from storage import has_saved_project, load_project, save_project
 from ui_kit import (
-    C, DAYS, Btn, Card, Meter, Pill, ScrollFrame, Toggle,
+    C, DAYS, YEAR_LEVEL_CHOICES, Btn, Card, Meter, Pill, ScrollFrame, Toggle,
     apply_theme, ask_form, font, label,
 )
 
@@ -563,7 +563,7 @@ class AttendanceApp(tk.Tk):
         held = self.project.sessions_held_count(sub)
         fmt = lambda v: f"{v*100:.1f}%" if v is not None else "—"
         risk = counts.get(s.atrisk_label, 0)
-        self._kpi(self.kpi_row, 0, "Students", str(len(sub.students)), f"{'/'.join(sub.meeting_days)} · {sub.section or 'no section'}")
+        self._kpi(self.kpi_row, 0, "Students", str(len(sub.students)), f"{'/'.join(sub.meeting_days)} · {sub.class_info or 'no section'}")
         self._kpi(self.kpi_row, 1, "Sessions held", str(held), f"of {len(sub.sessions)} scheduled")
         self._kpi(self.kpi_row, 2, "Semester average", fmt(avgs.get("SEMESTER")), "class-wide")
         self._kpi(self.kpi_row, 3, s.atrisk_label, str(risk), "below satisfactory threshold",
@@ -637,7 +637,10 @@ class AttendanceApp(tk.Tk):
         right.grid(row=0, column=1, sticky="nsew")
         self.stud_sub = self._section_head(
             right.body, "Students", " ",
-            lambda r: Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"))
+            lambda r: (
+                Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"),
+                Btn(r, "Paste names", self._paste_student_names, "secondary", small=True).pack(side="right", padx=(0, 6)),
+            ))
         self.stud_tree = self._tree(right.body, ("#", "Name", "ID / Number", "Added"), (44, 210, 110, 90))
         self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student())
         bar = tk.Frame(right.body, bg=C["surface"])
@@ -647,7 +650,7 @@ class AttendanceApp(tk.Tk):
         Btn(bar, "Import names from .txt…", self._import_students, "ghost").pack(side="right")
 
     def _subject_summary(self, i: int, sub: Subject) -> tuple:
-        name = sub.name + (f"  ·  {sub.section}" if sub.section else "")
+        name = sub.name + (f"  ·  {sub.class_info}" if sub.class_info else "")
         added = sub.created_on.isoformat() if sub.created_on else "—"
         return (name, "/".join(sub.meeting_days), sub.time_schedule or "—", len(sub.students), added)
 
@@ -660,7 +663,7 @@ class AttendanceApp(tk.Tk):
             self.subj_tree.selection_set(str(idx))
 
     def _refresh_subject_combo(self):
-        names = [s.name + (f" · {s.section}" if s.section else "") for s in self.project.subjects]
+        names = [s.name + (f" · {s.class_info}" if s.class_info else "") for s in self.project.subjects]
         self.subject_combo["values"] = names
         if names:
             self.current_subject_idx = min(self.current_subject_idx, len(names) - 1)
@@ -717,14 +720,16 @@ class AttendanceApp(tk.Tk):
             "Edit subject" if sub else "New subject",
             [
                 dict(key="name", label="Subject name", required=True, value=sub.name if sub else "", width=44),
-                dict(key="section", label="Section / year", value=sub.section if sub else "",
+                dict(key="year_level", label="Year level", kind="choice", choices=YEAR_LEVEL_CHOICES,
+                     value=sub.year_level if sub else ""),
+                dict(key="section", label="Section", value=sub.section if sub else "",
                      hint="Optional, e.g. BSIT 2-A"),
-                dict(key="start_time", label="Start time", value=sub.start_time if sub else "",
-                     group="tm", hint="Optional, e.g. 09:00 AM"),
-                dict(key="end_time", label="End time", value=sub.end_time if sub else "",
-                     group="tm", hint="Optional, e.g. 10:30 AM"),
-                dict(key="days", label="Meeting days", kind="days", required=True,
-                     value=sub.meeting_days if sub else ["Mon", "Wed"]),
+                dict(key="meetings", label="Weekly meeting times", kind="meetings", required=True,
+                     value=(sub.meeting_schedule or [
+                         {"day": d, "start_time": sub.start_time, "end_time": sub.end_time}
+                         for d in sub.meeting_days
+                     ]) if sub else [{"day": "Mon"}, {"day": "Wed"}],
+                     hint="Add one row per meeting. End time defaults to one hour after start and can be changed."),
             ],
             subtitle="Sessions are generated from the start date on the days you pick.",
             submit="Save changes" if sub else "Create subject",
@@ -737,9 +742,11 @@ class AttendanceApp(tk.Tk):
         sub = Subject(
             name=res["name"],
             section=res["section"],
-            meeting_days=res["days"],
-            start_time=res["start_time"],
-            end_time=res["end_time"],
+            year_level=res["year_level"],
+            meeting_days=list(dict.fromkeys(m["day"] for m in res["meetings"])),
+            start_time=res["meetings"][0]["start_time"],
+            end_time=res["meetings"][0]["end_time"],
+            meeting_schedule=res["meetings"],
             created_on=datetime.now().date(),
         )
         self.project.generate_sessions_for(sub, force=True)
@@ -756,8 +763,11 @@ class AttendanceApp(tk.Tk):
         res = self._subject_form(sub)
         if not res:
             return
-        sub.name, sub.section, sub.meeting_days = res["name"], res["section"], res["days"]
-        sub.start_time, sub.end_time = res["start_time"], res["end_time"]
+        sub.name, sub.section, sub.year_level = res["name"], res["section"], res["year_level"]
+        sub.meeting_schedule = res["meetings"]
+        sub.meeting_days = list(dict.fromkeys(m["day"] for m in res["meetings"]))
+        sub.start_time = res["meetings"][0]["start_time"] if res["meetings"] else ""
+        sub.end_time = res["meetings"][0]["end_time"] if res["meetings"] else ""
         self.project.generate_sessions_for(sub, force=True)
         self._prefer_open = True
         self._refresh_all()
@@ -802,6 +812,27 @@ class AttendanceApp(tk.Tk):
             sub.students.append(Student(name=res["name"], id=res["id"] or None, added_on=datetime.now().date()))
             self._after_roster_change()
             self.status.set(f"Added {res['name']}.")
+
+    def _paste_student_names(self):
+        sub = self._current_subject()
+        if not sub:
+            messagebox.showinfo("No subject", "Add a subject first.")
+            return
+        res = ask_form(
+            self,
+            "Paste student names",
+            [dict(key="names", label="Names (one per line)", kind="multiline", required=True,
+                  height=8, width=48,
+                  hint="Paste a column of names from Excel. Each nonblank line becomes an editable student." )],
+            subtitle="One student will be created for each nonblank line.",
+            submit="Add students",
+        )
+        if not res:
+            return
+        today = datetime.now().date()
+        sub.students.extend(Student(name=name, added_on=today) for name in res["names"])
+        self._after_roster_change()
+        self.status.set(f"Added {len(res['names'])} students to {sub.name}.")
 
     def _edit_student(self):
         sub, idx = self._current_subject(), self._selected_student_idx()
@@ -953,16 +984,14 @@ class AttendanceApp(tk.Tk):
         ttk.Entry(r1, textvariable=self.seat_search_var, width=18).pack(side="right", padx=(0, 8))
         label(r1, "Find", 9, True, fg=C["muted"]).pack(side="right", padx=(10, 6))
 
-        # Row 2: Grid dimensions + live summary pills
+        # Row 2: Custom row groups + live summary pills
         r2 = tk.Frame(bar.body, bg=C["surface"])
         r2.pack(fill="x", pady=(10, 0))
-        label(r2, "Rows", 9, True, fg=C["muted"]).pack(side="left", padx=(0, 6))
-        self.seat_rows_var = tk.IntVar(value=5)
-        ttk.Spinbox(r2, from_=2, to=12, textvariable=self.seat_rows_var, width=4).pack(side="left")
-        label(r2, "Cols", 9, True, fg=C["muted"]).pack(side="left", padx=(10, 6))
-        self.seat_cols_var = tk.IntVar(value=6)
-        ttk.Spinbox(r2, from_=2, to=12, textvariable=self.seat_cols_var, width=4).pack(side="left")
-        Btn(r2, "Resize", self._resize_seating, small=True).pack(side="left", padx=(8, 16))
+        label(r2, "Seats per row", 9, True, fg=C["muted"]).pack(side="left", padx=(0, 6))
+        self.seat_layout_var = tk.StringVar(value="6, 6, 6, 6, 6")
+        ttk.Entry(r2, textvariable=self.seat_layout_var, width=28).pack(side="left")
+        Btn(r2, "Apply layout", self._apply_seating_layout, small=True).pack(side="left", padx=(6, 16))
+        label(r2, "Use + for groups, commas for rows (e.g. 3+3, 5+4)", 8, fg=C["muted"]).pack(side="left", padx=(0, 12))
 
         self.seat_pill_seated = Pill(r2, width=12)
         self.seat_pill_unseated = Pill(r2, width=13)
@@ -997,7 +1026,7 @@ class AttendanceApp(tk.Tk):
         ).pack(side="left", padx=12)
         Btn(self.seat_front_top, "Flip view", self._flip_seating_view, "ghost", small=True).pack(side="right", padx=6, pady=2)
 
-        self.seat_scroll = ScrollFrame(wrap.body)
+        self.seat_scroll = ScrollFrame(wrap.body, horizontal=True)
         self.seat_scroll.grid(row=1, column=0, sticky="nsew")
 
         self.seat_front_bot = tk.Frame(wrap.body, bg=C["field"])
@@ -1109,26 +1138,38 @@ class AttendanceApp(tk.Tk):
             self._update_seat_pills(None)
             return
         sub.ensure_seating()
-        self.seat_rows_var.set(sub.seating_rows)
-        self.seat_cols_var.set(sub.seating_cols)
+        self.seat_layout_var.set(", ".join("+".join(str(n) for n in groups) for groups in sub.seating_layout))
         query = self.seat_search_var.get().strip().lower()
         names = ["— empty —"] + [st.name for st in sub.students]
 
-        self._seat_combos = [[None] * sub.seating_cols for _ in range(sub.seating_rows)]
-        self._seat_frames = [[None] * sub.seating_cols for _ in range(sub.seating_rows)]
+        self._seat_combos = [[None] * len(row) for row in sub.seating]
+        self._seat_frames = [[None] * len(row) for row in sub.seating]
 
         row_order = list(reversed(range(sub.seating_rows))) if self._seat_flipped else list(range(sub.seating_rows))
-        col_order = list(reversed(range(sub.seating_cols))) if self._seat_flipped else list(range(sub.seating_cols))
 
         for grid_r, r in enumerate(row_order):
             host.rowconfigure(grid_r, weight=1)
-            for grid_c, c in enumerate(col_order):
-                host.columnconfigure(grid_c, weight=1, uniform="seat")
-                idx = sub.seating[r][c]
-                valid = idx is not None and 0 <= idx < len(sub.students)
-                f = self._build_seat_cell(host, sub, r, c, idx if valid else None, names, query)
-                f.grid(row=grid_r, column=grid_c, padx=4, pady=4, sticky="nsew")
-                self._seat_frames[r][c] = f
+            row_frame = tk.Frame(host, bg=C["surface"])
+            row_frame.grid(row=grid_r, column=0, sticky="ew", pady=6)
+            group_host = tk.Frame(row_frame, bg=C["surface"])
+            group_host.pack(anchor="center")
+            col_offset = 0
+            groups = []
+            for group_idx, count in enumerate(sub.seating_layout[r]):
+                groups.append((group_idx, list(range(col_offset, col_offset + count))))
+                col_offset += count
+            if self._seat_flipped:
+                groups = [(group_idx, list(reversed(cols))) for group_idx, cols in reversed(groups)]
+            for group_pos, (group_idx, cols) in enumerate(groups):
+                group_frame = tk.Frame(group_host, bg=C["surface"])
+                group_frame.pack(side="left", padx=(0, 24 if group_pos < len(groups) - 1 else 0))
+                for grid_c, c in enumerate(cols):
+                    group_frame.columnconfigure(grid_c, weight=1, uniform=f"seat_{r}_{group_idx}")
+                    idx = sub.seating[r][c]
+                    valid = idx is not None and 0 <= idx < len(sub.students)
+                    f = self._build_seat_cell(group_frame, sub, r, c, idx if valid else None, names, query)
+                    f.grid(row=0, column=grid_c, padx=4, pady=4, sticky="nsew")
+                    self._seat_frames[r][c] = f
 
         self._update_seat_pills(sub)
 
@@ -1237,7 +1278,7 @@ class AttendanceApp(tk.Tk):
         total_students = len(sub.students)
         seated_count = len(seated_ids)
         unseated_count = total_students - seated_count
-        capacity = sub.seating_rows * sub.seating_cols
+        capacity = sum(len(row) for row in sub.seating)
         pinned_count = sum(1 for row in sub.seating_pinned for flag in row if flag)
 
         self.seat_pill_seated.set(
@@ -1334,8 +1375,8 @@ class AttendanceApp(tk.Tk):
             self._pending_student_idx = None
             self._build_seat_grid()
             return
-        for r in range(sub.seating_rows):
-            for c in range(sub.seating_cols):
+        for r, row in enumerate(sub.seating):
+            for c in range(len(row)):
                 if sub.seating[r][c] is None:
                     sub.seating[r][c] = student_idx
                     sub.record_seating_event(f"Placed {sub.students[student_idx].name} in R{r+1}·C{c+1}")
@@ -1345,7 +1386,7 @@ class AttendanceApp(tk.Tk):
                     self._persist()
                     self.status.set(f"Placed {sub.students[student_idx].name} at R{r+1}·C{c+1}.")
                     return
-        messagebox.showinfo("Grid full", "All seats are occupied. Resize the grid to add more seats.")
+        messagebox.showinfo("Seating plan full", "The layout has no empty seats. Increase its row capacity and apply the layout.")
 
     def _clear_seat_selection(self):
         self._pending_student_idx = None
@@ -1442,9 +1483,9 @@ class AttendanceApp(tk.Tk):
         if value == old:
             return
         if value is not None:  # a student sits in one seat only
-            for r in range(sub.seating_rows):
-                for c in range(sub.seating_cols):
-                    if sub.seating[r][c] == value:
+            for r, seat_row in enumerate(sub.seating):
+                for c in range(len(seat_row)):
+                    if seat_row[c] == value:
                         sub.seating[r][c] = None
                         sub.seating_pinned[r][c] = False
             sub.record_seating_event(f"Assigned {sub.students[value].name} to R{row+1}·C{col+1}")
@@ -1455,19 +1496,32 @@ class AttendanceApp(tk.Tk):
         self._refresh_seating_view()
         self._persist()
 
-    def _resize_seating(self):
+    def _apply_seating_layout(self):
         sub = self._current_subject()
         if not sub:
             return
-        try:
-            rows, cols = int(self.seat_rows_var.get()), int(self.seat_cols_var.get())
-        except (ValueError, tk.TclError):
+        raw = self.seat_layout_var.get().strip()
+        row_parts = raw.split(",")
+        if not raw or any(not row.strip() for row in row_parts):
+            messagebox.showerror("Invalid seating layout", "Enter seat counts like 3+3, 5+4, 4+4, 5+5.")
             return
-        rows = max(2, min(12, rows))
-        cols = max(2, min(12, cols))
-        sub.seating_rows, sub.seating_cols = rows, cols
+        try:
+            layout = [[int(part.strip()) for part in row.split("+")] for row in row_parts]
+        except ValueError:
+            messagebox.showerror("Invalid seating layout", "Enter seat counts like 3+3, 5+4, 4+4, 5+5.")
+            return
+        if not layout or len(layout) > 12 or any(
+            not groups or any(seats < 1 or seats > 12 for seats in groups) or sum(groups) > 12
+            for groups in layout
+        ):
+            messagebox.showerror(
+                "Invalid seating layout",
+                "Use 1–12 rows, with 1–12 seats per row. Use + to split a row into groups; each row can hold up to 12 seats.",
+            )
+            return
+        sub.seating_layout = layout
         sub.ensure_seating()
-        sub.record_seating_event(f"Resized grid to {rows}×{cols}")
+        sub.record_seating_event(f"Changed seating layout to {self.seat_layout_var.get().strip()}")
         self._refresh_seating_view()
         self._persist()
 
@@ -1478,8 +1532,8 @@ class AttendanceApp(tk.Tk):
         sub.ensure_seating()
         free = sub.unassigned_students()
         placed = 0
-        for r in range(sub.seating_rows):
-            for c in range(sub.seating_cols):
+        for r, row in enumerate(sub.seating):
+            for c in range(len(row)):
                 if sub.seating[r][c] is None and free:
                     sub.seating[r][c] = free.pop(0)
                     placed += 1
@@ -1496,8 +1550,8 @@ class AttendanceApp(tk.Tk):
         pinned_students = set()
         open_coords: List[Tuple[int, int]] = []
         pinned_count = 0
-        for r in range(sub.seating_rows):
-            for c in range(sub.seating_cols):
+        for r, row in enumerate(sub.seating):
+            for c in range(len(row)):
                 val = sub.seating[r][c]
                 if sub.seating_pinned[r][c] and val is not None and 0 <= val < len(sub.students):
                     pinned_students.add(val)
@@ -1532,12 +1586,12 @@ class AttendanceApp(tk.Tk):
             return
         open_coords = [
             (r, c)
-            for r in range(sub.seating_rows)
-            for c in range(sub.seating_cols)
+            for r, row in enumerate(sub.seating)
+            for c in range(len(row))
             if sub.seating[r][c] is None
         ]
         if not open_coords:
-            messagebox.showinfo("Grid full", "All seats are occupied. Resize the grid or use Randomize seats.")
+            messagebox.showinfo("Seating plan full", "There are no empty seats. Increase the row capacity or use Randomize seats.")
             return
         random.shuffle(free)
         random.shuffle(open_coords)
@@ -1561,8 +1615,8 @@ class AttendanceApp(tk.Tk):
         else:
             msg = "Clear all seat assignments for this class?"
         if messagebox.askyesno("Clear seating", msg):
-            for r in range(sub.seating_rows):
-                for c in range(sub.seating_cols):
+            for r, row in enumerate(sub.seating):
+                for c in range(len(row)):
                     if not sub.seating_pinned[r][c]:
                         sub.seating[r][c] = None
             sub.record_seating_event(

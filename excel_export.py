@@ -126,7 +126,7 @@ def _write_settings(wb: Workbook, project: AttendanceProject):
     # SUBJECTS list
     sub_start = g + 3
     ws.cell(sub_start, 1, "SUBJECTS").font = SUBTITLE_FONT
-    headers = ["#", "Subject name", "Section / year", "Meeting day 1", "Meeting day 2", "Meeting day 3", "Class time", "Date added"]
+    headers = ["#", "Subject name", "Year level / section", "Meeting day 1", "Meeting day 2", "Meeting day 3", "Class time", "Date added"]
     for col, h in enumerate(headers, 1):
         cell = ws.cell(sub_start + 1, col, h)
         cell.fill = HEADER_FILL
@@ -137,13 +137,15 @@ def _write_settings(wb: Workbook, project: AttendanceProject):
         ws.cell(row, 1, i + 1)
         ws.cell(row, 2, sub.name).font = BLUE_INPUT
         ws.cell(row, 2).fill = YELLOW
-        ws.cell(row, 3, sub.section).font = BLUE_INPUT
+        ws.cell(row, 3, sub.class_info).font = BLUE_INPUT
         ws.cell(row, 3).fill = YELLOW
         for j, day in enumerate(sub.meeting_days[:3]):
             ws.cell(row, 4 + j, day).font = BLUE_INPUT
             ws.cell(row, 4 + j).fill = YELLOW
         ws.cell(row, 7, sub.time_schedule).font = BLUE_INPUT
         ws.cell(row, 7).fill = YELLOW
+        ws.cell(row, 7).alignment = Alignment(vertical="center", wrap_text=True)
+        ws.row_dimensions[row].height = max(18, 15 * len(sub.meeting_schedule or sub.meeting_days))
         dc = ws.cell(row, 8, sub.created_on if sub.created_on else "")
         if sub.created_on:
             dc.number_format = "YYYY-MM-DD"
@@ -156,7 +158,7 @@ def _write_settings(wb: Workbook, project: AttendanceProject):
     ws.column_dimensions["C"].width = 16
     for col in range(4, 7):
         ws.column_dimensions[get_column_letter(col)].width = 14
-    ws.column_dimensions["G"].width = 20
+    ws.column_dimensions["G"].width = 36
     ws.column_dimensions["H"].width = 14
 
 
@@ -207,7 +209,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
     s = project.settings
 
     headers = [
-        "#", "SUBJECT", "SECTION", "MEETS", "TIME", "ADDED ON", "STUDENTS",
+        "#", "SUBJECT", "YEAR LEVEL / SECTION", "MEETS", "TIME", "ADDED ON", "STUDENTS",
     ]
     # term columns
     for t in s.terms:
@@ -243,7 +245,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
         values = [
             i + 1,
             sub.name,
-            sub.section,
+            sub.class_info,
             meets,
             sub.time_schedule or "—",
             sub.created_on if sub.created_on else "—",
@@ -336,8 +338,8 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     ws["B2"].fill = YELLOW
     ws.merge_cells("B2:D2")
 
-    ws["A3"] = "SECTION / YEAR"
-    ws["B3"] = subject.section
+    ws["A3"] = "YEAR LEVEL / SECTION"
+    ws["B3"] = subject.class_info
     ws["B3"].font = BLUE_INPUT
     ws["B3"].fill = YELLOW
 
@@ -360,6 +362,8 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     ws["G3"] = subject.time_schedule or "—"
     ws["G3"].font = BLUE_INPUT
     ws["G3"].fill = YELLOW
+    ws["G3"].alignment = Alignment(vertical="center", wrap_text=True)
+    ws.row_dimensions[3].height = 36
 
     ws["F4"] = "DATE ADDED"
     ws["G4"] = subject.created_on if subject.created_on else "—"

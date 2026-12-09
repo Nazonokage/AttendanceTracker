@@ -20,7 +20,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
                 "Recommended workflow",
                 [
                     ("bullet", "1. Settings — Set Program, Instructor, Semester, Classes start date, and your Terms with end dates. Click Apply settings."),
-                    ("bullet", "2. Class list — Create each Subject with its meeting days, then add students manually or import a .txt list."),
+                    ("bullet", "2. Class list — Create each Subject with one weekly meeting row per class time, then add students manually or import a .txt list."),
                     ("bullet", "3. Holidays — Add school breaks or suspended class dates, then click Apply & regenerate schedules."),
                     ("bullet", "4. Attendance — Pick a session and mark students Present or Absent."),
                     ("bullet", "5. Seating — Arrange seats manually or click Randomize seats (pin any seats you want to keep fixed)."),
@@ -88,7 +88,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
             (
                 "Layout, search & history",
                 [
-                    ("bullet", "Rows / Cols + Resize — Adjust grid size anytime from 2×2 up to 12×12 without losing existing placements that still fit."),
+                    ("bullet", "Seating layout — Enter seat counts per row separated by commas, and use + to make groups with an aisle between them. For example, 3+3, 5+4, 4+4, 5+5. Apply layout saves it for this subject; existing seat assignments are kept where possible."),
                     ("bullet", "Flip view — Flips FRONT OF CLASS between top and bottom to match your view from the podium or back of the room."),
                     ("bullet", "Find & History Log — Type in Find to highlight a student's seat, or open the History Log tab to review past randomizations and swaps."),
                 ],
@@ -127,16 +127,17 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
             (
                 "Subjects & meeting days",
                 [
-                    ("bullet", "Click + New subject to create a class with its name, optional section, start/end class time, and meeting days."),
+                    ("bullet", "Click + New subject to create a class with its name, a year-level dropdown (Elementary Grades 1–6, Junior High Grades 7–10, Senior High Grades 11–12, or College Years 1–5), an optional section, and one or more weekly meeting rows. Choosing a start time suggests an end time one hour later; you can change the end time."),
                     ("bullet", "Delete a class subject anytime with Delete class in the top header, Delete subject in Class list, or pressing Delete on a selected subject."),
                     ("bullet", "Double-click any subject or student row to edit it in place. Subjects and students automatically record the date they were added."),
-                    ("tip", "Editing meeting days regenerates future sessions while preserving existing attendance marks on matching dates."),
+                    ("tip", "Editing meeting days or times regenerates sessions while preserving existing attendance marks on matching dates. Attendance is tracked by date, so two meetings on the same weekday share one session."),
                 ],
             ),
             (
                 "Adding & importing students",
                 [
                     ("bullet", "Click + Add student to enter a name and optional student ID."),
+                    ("bullet", "Click Paste names to paste a column of names. Each nonblank line becomes its own student, and you can edit each student's name or ID later."),
                     ("bullet", "Click Import names from .txt… to load a plain text file with one student name per line."),
                 ],
             ),

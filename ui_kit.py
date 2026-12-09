@@ -3,12 +3,29 @@
 from __future__ import annotations
 
 import tkinter as tk
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Callable, Dict, List, Optional
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+YEAR_LEVEL_CHOICES = [""] + [
+    "Elementary · Grade 1", "Elementary · Grade 2", "Elementary · Grade 3",
+    "Elementary · Grade 4", "Elementary · Grade 5", "Elementary · Grade 6",
+    "Junior High · Grade 7", "Junior High · Grade 8", "Junior High · Grade 9",
+    "Junior High · Grade 10", "Senior High · Grade 11", "Senior High · Grade 12",
+    "College · Year 1", "College · Year 2", "College · Year 3",
+    "College · Year 4", "College · Year 5",
+]
+START_TIME_CHOICES = [""] + [
+    (datetime(2000, 1, 1, 6) + timedelta(minutes=minutes)).strftime("%I:%M %p")
+    for minutes in range(0, 16 * 60 + 1, 15)
+]
+END_TIME_CHOICES = [""] + [
+    (datetime(2000, 1, 1, 6) + timedelta(minutes=minutes)).strftime("%I:%M %p")
+    for minutes in range(0, 17 * 60 + 1, 15)
+]
+TIME_CHOICES = END_TIME_CHOICES
 
 C = {
     "bg": "#F5F7FB",
@@ -210,18 +227,26 @@ class Meter(tk.Canvas):
 
 
 class ScrollFrame(tk.Frame):
-    def __init__(self, parent, bg=None):
+    def __init__(self, parent, bg=None, horizontal=False):
         bg = bg or C["surface"]
         super().__init__(parent, bg=bg)
+        self.horizontal = horizontal
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
         self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.inner = tk.Frame(self.canvas, bg=bg)
         self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self.canvas.configure(yscrollcommand=self.vsb.set)
-        self.vsb.pack(side="right", fill="y")
-        self.canvas.pack(side="left", fill="both", expand=True)
+        if horizontal:
+            self.hsb = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+            self.canvas.configure(xscrollcommand=self.hsb.set)
+            self.vsb.pack(side="right", fill="y")
+            self.hsb.pack(side="bottom", fill="x")
+            self.canvas.pack(side="left", fill="both", expand=True)
+        else:
+            self.vsb.pack(side="right", fill="y")
+            self.canvas.pack(side="left", fill="both", expand=True)
         self.inner.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.bind_all(seq, self._on_wheel, add="+")
 
@@ -246,6 +271,10 @@ class ScrollFrame(tk.Frame):
         else:
             d = -1 if e.delta > 0 else 1
         self.canvas.yview_scroll(d * 2, "units")
+
+    def _on_canvas_configure(self, event):
+        width = max(event.width, self.inner.winfo_reqwidth()) if self.horizontal else event.width
+        self.canvas.itemconfigure(self._win, width=width)
 
 
 # ------------------------------------------------------------------ modal form
@@ -290,6 +319,7 @@ class FormDialog(tk.Toplevel):
         self.result: Optional[dict] = None
         self._fields, self._validate = fields, validate
         self._vars: Dict[str, object] = {}
+        self._meeting_rows = []
         self._first: Optional[tk.Widget] = None
 
         body = tk.Frame(self, bg=C["surface"])
@@ -344,6 +374,50 @@ class FormDialog(tk.Toplevel):
             for d in DAYS:
                 _DayChip(wrap, d, vars_[d]).pack(side="left", padx=(0, 6))
             self._vars[key] = vars_
+        elif kind == "meetings":
+            host = tk.Frame(parent, bg=C["surface"])
+            host.pack(fill="x")
+            headings = tk.Frame(host, bg=C["surface"])
+            headings.pack(fill="x", pady=(0, 4))
+            for title, width in (("Day", 9), ("Start time", 14), ("End time", 14)):
+                label(headings, title, 8, fg=C["muted"], width=width).pack(side="left", padx=(0, 4))
+            self._meeting_rows = []
+            for meeting in (f.get("value") or [{"day": "Mon"}]):
+                self._add_meeting_row(host, meeting)
+            Btn(parent, "+ Add meeting time", lambda: self._add_meeting_row(host, {}), "ghost", small=True).pack(anchor="w", pady=(6, 0))
+        elif kind == "multiline":
+            text = tk.Text(parent, height=f.get("height", 7), width=f.get("width", 44),
+                           wrap="word", font=font(10), bg="white", fg=C["text"],
+                           relief="flat", highlightthickness=1,
+                           highlightbackground=C["border_strong"], highlightcolor=C["primary"],
+                           padx=8, pady=7)
+            text.pack(fill="x")
+            if f.get("value"):
+                text.insert("1.0", f["value"])
+            self._vars[key] = text
+            if self._first is None:
+                self._first = text
+        elif kind == "time":
+            value = _to_text(f.get("value"))
+            choices = TIME_CHOICES
+            var = tk.StringVar(value=value)
+            field = ttk.Combobox(parent, textvariable=var, values=choices, state="readonly", width=12)
+            field.pack(anchor="w")
+            self._vars[key] = var
+            if self._first is None:
+                self._first = field
+        elif kind == "choice":
+            choices = f.get("choices", [])
+            value = _to_text(f.get("value"))
+            if value and value not in choices:
+                choices = [value] + list(choices)
+            var = tk.StringVar(value=value)
+            field = ttk.Combobox(parent, textvariable=var, values=choices, state="readonly",
+                                 width=f.get("width", 28))
+            field.pack(fill="x")
+            self._vars[key] = var
+            if self._first is None:
+                self._first = field
         else:
             var = tk.StringVar(value=_to_text(f.get("value")))
             e = ttk.Entry(parent, textvariable=var, width=f.get("width", 26))
@@ -367,6 +441,45 @@ class FormDialog(tk.Toplevel):
                 if f.get("required") and not picked:
                     return self._fail(f"Pick at least one day for “{name}”.")
                 out[key] = picked
+                continue
+            if kind == "meetings":
+                meetings = []
+                for day_var, start_var, end_var, _row in self._meeting_rows:
+                    day, start, end = day_var.get().strip(), start_var.get().strip(), end_var.get().strip()
+                    if day:
+                        if bool(start) != bool(end):
+                            return self._fail("Enter both a start and end time for each meeting, or leave both blank.")
+                        if start and end:
+                            try:
+                                start_at = datetime.strptime(start, "%I:%M %p")
+                                end_at = datetime.strptime(end, "%I:%M %p")
+                                if end_at <= start_at:
+                                    return self._fail(f"The end time must be after the start time for {day}.")
+                            except ValueError:
+                                pass  # Preserve older saved time formats while they are being edited.
+                        meetings.append({"day": day, "start_time": start, "end_time": end})
+                if f.get("required") and not meetings:
+                    return self._fail("Add at least one weekly meeting.")
+                out[key] = meetings
+                continue
+            if kind == "multiline":
+                raw = self._vars[key].get("1.0", "end-1c")
+                lines = [line.strip() for line in raw.splitlines() if line.strip()]
+                if f.get("required") and not lines:
+                    return self._fail(f"Enter at least one name for “{name}”.")
+                out[key] = lines
+                continue
+            if kind == "time":
+                value = self._vars[key].get().strip()
+                if f.get("required") and not value:
+                    return self._fail(f"Choose a time for “{name}”.")
+                out[key] = value
+                continue
+            if kind == "choice":
+                value = self._vars[key].get().strip()
+                if f.get("required") and not value:
+                    return self._fail(f"Choose a value for “{name}”.")
+                out[key] = value
                 continue
             raw = self._vars[key].get().strip()
             if not raw:
@@ -404,6 +517,39 @@ class FormDialog(tk.Toplevel):
             self._first.focus_set()
         self.wait_window(self)
         return self.result
+
+    def _add_meeting_row(self, host, meeting):
+        row = tk.Frame(host, bg=C["surface"])
+        row.pack(fill="x", pady=(0, 5))
+        day = tk.StringVar(value=meeting.get("day", "Mon"))
+        start_value = meeting.get("start_time", "")
+        end_value = meeting.get("end_time", "")
+        start = tk.StringVar(value=start_value)
+        end = tk.StringVar(value=end_value)
+        ttk.Combobox(row, textvariable=day, values=DAYS, state="readonly", width=6).pack(side="left", padx=(0, 6))
+        start_box = ttk.Combobox(row, textvariable=start, values=START_TIME_CHOICES, state="readonly", width=10)
+        start_box.pack(side="left", padx=(0, 5))
+        end_box = ttk.Combobox(row, textvariable=end, values=END_TIME_CHOICES, state="readonly", width=10)
+        end_box.pack(side="left", padx=(0, 5))
+
+        def suggest_end(_event=None):
+            if not start.get():
+                return
+            try:
+                suggested = (datetime.strptime(start.get(), "%I:%M %p") + timedelta(hours=1)).strftime("%I:%M %p")
+            except ValueError:
+                return
+            if suggested in END_TIME_CHOICES:
+                end.set(suggested)
+
+        start_box.bind("<<ComboboxSelected>>", suggest_end)
+        remove = Btn(row, "×", lambda: self._remove_meeting_row(row), "ghost", small=True)
+        remove.pack(side="left")
+        self._meeting_rows.append((day, start, end, row))
+
+    def _remove_meeting_row(self, row):
+        self._meeting_rows = [item for item in self._meeting_rows if item[3] is not row]
+        row.destroy()
 
 
 def ask_form(parent, title: str, fields: List[dict], **kw) -> Optional[dict]:
