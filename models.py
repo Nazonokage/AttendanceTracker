@@ -75,16 +75,24 @@ class Student:
     name: str
     id: Optional[str] = None  # optional student number
     added_on: Optional[date] = None
+    first_name: str = ""
+    last_name: str = ""
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "id": self.id, "added_on": _date_str(self.added_on)}
+        return {"name": self.name, "first_name": self.first_name, "last_name": self.last_name, "id": self.id, "added_on": _date_str(self.added_on)}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Student":
+        name = data.get("name", "")
+        first, last = data.get("first_name", ""), data.get("last_name", "")
+        if not first and not last and name:
+            parts = name.split(maxsplit=1)
+            first, last = parts[0], parts[1] if len(parts) > 1 else ""
         return cls(
-            name=data["name"],
+            name=" ".join(p for p in (first, last) if p).strip() or name,
             id=data.get("id"),
             added_on=_parse_date(data.get("added_on")),
+            first_name=first, last_name=last,
         )
 
 
@@ -128,6 +136,7 @@ class Session:
 @dataclass
 class Subject:
     name: str
+    course_code: str = ""
     section: str = ""
     year_level: str = ""
     meeting_days: List[str] = field(default_factory=lambda: ["Mon", "Wed"])  # up to 3
@@ -238,6 +247,7 @@ class Subject:
     def to_dict(self) -> dict:
         return {
             "name": self.name,
+            "course_code": self.course_code,
             "section": self.section,
             "year_level": self.year_level,
             "meeting_days": self.meeting_days,
@@ -264,6 +274,7 @@ class Subject:
         ]
         sub = cls(
             name=data["name"],
+            course_code=data.get("course_code", ""),
             section=data.get("section", ""),
             year_level=data.get("year_level", ""),
             meeting_days=data.get("meeting_days", ["Mon", "Wed"]),

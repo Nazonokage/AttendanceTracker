@@ -852,16 +852,14 @@ class AttendanceApp(tk.Tk):
         right.grid(row=0, column=1, sticky="nsew")
         self.stud_sub = self._section_head(
             right.body, "Students", " ",
-            lambda r: (
-                Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"),
-                Btn(r, "Paste names", self._paste_student_names, "secondary", small=True).pack(side="right", padx=(0, 6)),
-            ))
+            lambda r: Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"))
         self.stud_tree = self._tree(right.body, ("#", "Name", "ID / Number", "Added"), (44, 210, 110, 90))
         self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student())
         bar = tk.Frame(right.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
         Btn(bar, "Edit", self._edit_student).pack(side="left")
         Btn(bar, "Remove", self._remove_student, "danger").pack(side="left", padx=8)
+        Btn(bar, "Paste names", self._paste_student_names, "secondary", small=True).pack(side="right", padx=(0, 6))
         Btn(bar, "Import names from .txt…", self._import_students, "ghost").pack(side="right")
 
     def _subject_summary(self, i: int, sub: Subject) -> tuple:
@@ -935,6 +933,7 @@ class AttendanceApp(tk.Tk):
             "Edit subject" if sub else "New subject",
             [
                 dict(key="name", label="Subject name", required=True, value=sub.name if sub else "", width=44),
+                dict(key="course_code", label="Course code", value=sub.course_code if sub else "", width=20, hint="Optional, e.g. IT 101"),
                 dict(key="year_level", label="Year level", kind="choice", choices=YEAR_LEVEL_CHOICES,
                      value=sub.year_level if sub else ""),
                 dict(key="section", label="Section", value=sub.section if sub else "",
@@ -956,6 +955,7 @@ class AttendanceApp(tk.Tk):
             return
         sub = Subject(
             name=res["name"],
+            course_code=res["course_code"],
             section=res["section"],
             year_level=res["year_level"],
             meeting_days=list(dict.fromkeys(m["day"] for m in res["meetings"])),
@@ -978,7 +978,7 @@ class AttendanceApp(tk.Tk):
         res = self._subject_form(sub)
         if not res:
             return
-        sub.name, sub.section, sub.year_level = res["name"], res["section"], res["year_level"]
+        sub.name, sub.course_code, sub.section, sub.year_level = res["name"], res["course_code"], res["section"], res["year_level"]
         sub.meeting_schedule = res["meetings"]
         sub.meeting_days = list(dict.fromkeys(m["day"] for m in res["meetings"]))
         sub.start_time = res["meetings"][0]["start_time"] if res["meetings"] else ""
@@ -1054,7 +1054,8 @@ class AttendanceApp(tk.Tk):
             self,
             "Edit student" if st else "Add student",
             [
-                dict(key="name", label="Full name", required=True, value=st.name if st else "", group="a", width=28),
+                dict(key="first", label="First name", required=True, value=(st.first_name or st.name.split(maxsplit=1)[0]) if st else "", group="a", width=22),
+                dict(key="last", label="Last name", required=True, value=(st.last_name or (st.name.split(maxsplit=1)[1] if len(st.name.split(maxsplit=1)) > 1 else "")) if st else "", group="a", width=22),
                 dict(key="id", label="ID / number", value=(st.id or "") if st else "", group="a", hint="Optional"),
             ],
             submit="Save changes" if st else "Add student",
@@ -1071,9 +1072,10 @@ class AttendanceApp(tk.Tk):
             return
         res = self._student_form()
         if res:
-            sub.students.append(Student(name=res["name"], id=res["id"] or None, added_on=datetime.now().date()))
+            full_name = f"{res['first'].strip()} {res['last'].strip()}".strip()
+            sub.students.append(Student(name=full_name, first_name=res["first"].strip(), last_name=res["last"].strip(), id=res["id"] or None, added_on=datetime.now().date()))
             self._after_roster_change()
-            self.status.set(f"Added {res['name']}.")
+            self.status.set(f"Added {full_name}.")
 
     def _paste_student_names(self):
         sub = self._current_subject()
@@ -1103,7 +1105,8 @@ class AttendanceApp(tk.Tk):
         st = sub.students[idx]
         res = self._student_form(st)
         if res:
-            st.name, st.id = res["name"], res["id"] or None
+            st.first_name, st.last_name = res["first"].strip(), res["last"].strip()
+            st.name, st.id = f"{st.first_name} {st.last_name}".strip(), res["id"] or None
             self._after_roster_change()
 
     def _remove_student(self):
