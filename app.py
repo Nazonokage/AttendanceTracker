@@ -1012,24 +1012,31 @@ class AttendanceApp(tk.Tk):
         body.pack(fill="both", expand=True, padx=20, pady=18)
         label(body, "Deleted classes", 16, True).pack(anchor="w")
         label(body, "Classes stay here for 30 days, then are removed automatically.", 9, fg=C["muted"]).pack(anchor="w", pady=(3, 12))
-        tree = self._tree(body, ("Class", "Deleted", "Expires"), (300, 120, 120), height=8)
+        tree = self._tree(body, ("Class", "Deleted", "Expires", "Action"), (250, 110, 110, 150), height=8)
         def refresh():
             tree.delete(*tree.get_children())
             for i, entry in enumerate(self.project.deleted_subjects):
                 deleted = datetime.strptime(entry["deleted_on"], "%Y-%m-%d").date()
                 name = entry["subject"].get("name", "Untitled class")
-                tree.insert("", tk.END, iid=str(i), values=(name, deleted.isoformat(), (deleted + __import__('datetime').timedelta(days=30)).isoformat()))
+                tree.insert("", tk.END, iid=str(i), values=(name, deleted.isoformat(), (deleted + __import__('datetime').timedelta(days=30)).isoformat(), "Double-click to restore"))
         refresh()
         actions = tk.Frame(body, bg=C["surface"])
         actions.pack(fill="x", pady=(12, 0))
         def restore():
             sel = tree.selection()
             if not sel: return
+            entry = self.project.deleted_subjects[int(sel[0])]
+            class_name = entry["subject"].get("name", "this class")
+            if not messagebox.askyesno(
+                "Restore class", f"Restore “{class_name}” to your class list?\n\nIts students, schedule, attendance, and seating data will return.", parent=dialog
+            ):
+                return
             entry = self.project.deleted_subjects.pop(int(sel[0]))
             self.project.subjects.append(Subject.from_dict(entry["subject"]))
             self.current_subject_idx = len(self.project.subjects) - 1
             self._refresh_all(); self._persist(); refresh()
             self.status.set("Class restored from trash.")
+        tree.bind("<Double-1>", lambda _event: restore())
         def purge():
             sel = tree.selection()
             if not sel: return
