@@ -6,6 +6,7 @@ rollbook.db
 build/
 dist/
 *.spec
+!Rollbook.spec
 .venv/
 venv/
 .DS_Store

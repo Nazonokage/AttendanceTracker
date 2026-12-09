@@ -47,9 +47,11 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
                 [
                     ("bullet", "Use the global Class picker in the top-right header to switch subjects anytime."),
                     ("bullet", "Rollbook automatically selects today's session (or nearest upcoming date) on load. Use ◀, ▶, the Session dropdown, or Today to move manually or snap back to today."),
-                    ("bullet", "The subject's class time schedule and current term appear right below the Session picker."),
+                    ("bullet", "Choose the session's term from the Term dropdown beside the Session picker. The list follows your configured Terms; the date-based term can be changed for a session."),
+                    ("bullet", "The subject's class time schedule appears below the Session picker."),
                     ("bullet", "Click Present (1), Late (0.5), or Absent (0) for each student. Click the active button again to clear it back to blank."),
                     ("bullet", "Use Mark all present for quick entry, then tap Absent only for missing students."),
+                    ("bullet", "Recitation picker draws only from students marked Present in the selected class and session. It avoids repeats until you reset the round."),
                 ],
             ),
             (
@@ -88,7 +90,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
             (
                 "Layout, search & history",
                 [
-                    ("bullet", "Seating layout — Enter seat counts per row separated by commas, and use + to make groups with an aisle between them. For example, 3+3, 5+4, 4+4, 5+5. Apply layout saves it for this subject; existing seat assignments are kept where possible."),
+                    ("bullet", "Seating layout — The default is 5 rows × 6 seats. Click Adjust layout to customize rows and aisle groups; use Reset to default to return to 5 × 6. Layouts save per subject and assignments are kept where possible."),
                     ("bullet", "Flip view — Flips FRONT OF CLASS between top and bottom to match your view from the podium or back of the room."),
                     ("bullet", "Find & History Log — Type in Find to highlight a student's seat, or open the History Log tab to review past randomizations and swaps."),
                 ],
@@ -105,7 +107,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
                 "Formulas used across Rollbook",
                 [
                     ("code", "Term %           = earned_in_term / sessions_held_in_term   (Present=1, Late=0.5, Absent=0)\nSemester %       = total_earned / total_sessions_held\nAttendance Grade = Semester % × attendance_weight (default 0.10)"),
-                    ("p", "Sessions are automatically grouped into the first Term whose 'Ends on' date is on or after the session date."),
+                    ("p", "A session defaults to the first Term whose 'Ends on' date is on or after its date. Choose another configured Term from the Attendance page's Term dropdown. Add or remove Terms in Settings to match your school's term count."),
                 ],
             ),
             (
@@ -114,6 +116,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
                     ("bullet", "Excellent (green) — Semester % ≥ Excellent threshold (default 90%)."),
                     ("bullet", "Satisfactory (amber) — Semester % ≥ Satisfactory threshold (default 60%)."),
                     ("bullet", "At Risk (red) — Below Satisfactory threshold; rows highlight in red on Overview."),
+                    ("bullet", "When multiple subjects are configured, drag the divider between the two Overview tables to adjust their heights."),
                 ],
             ),
         ],
@@ -152,7 +155,8 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
             (
                 "Managing no-class dates",
                 [
-                    ("bullet", "Click + Add no-class date for a single day (leave 'To' blank) or a multi-day break."),
+                    ("bullet", "Click + Add no-class date to choose one date. Turn on Add an end date for a multi-day break."),
+                    ("bullet", "Use the Calendar button beside date fields to pick a day, or type a date as YYYY-MM-DD."),
                     ("bullet", "After adding, editing, or removing dates, click Apply & regenerate schedules."),
                     ("tip", "Skipped dates shift later sessions forward without erasing marks already recorded on other dates."),
                 ],
@@ -169,6 +173,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
                 "Terms & thresholds",
                 [
                     ("bullet", "Edit Program, Instructor, Semester, and Classes start date on the left card."),
+                    ("bullet", "Use the Dark appearance switch in the left sidebar from any screen, or toggle it in General here. Your choice is saved with this project."),
                     ("bullet", "Thresholds are decimals between 0 and 1 (for example, 0.90 = 90%, 0.10 = 10% weight)."),
                     ("bullet", "Add, edit, or remove Terms on the right, then click Apply settings to save and rebuild schedules."),
                 ],

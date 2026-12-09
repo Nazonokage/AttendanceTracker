@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+import calendar as calendar_module
 from datetime import date, datetime, timedelta
 from tkinter import font as tkfont
 from tkinter import ttk
@@ -44,6 +45,15 @@ C = {
     "danger": "#DC2626",
     "field": "#F1F4F9",
 }
+_LIGHT = dict(C)
+_DARK = {
+    "bg": "#111722", "surface": "#192231", "border": "#293548",
+    "border_strong": "#39475D", "text": "#E7ECF4", "muted": "#A4B0C2",
+    "primary": "#818CF8", "primary_hover": "#6D79EC", "primary_soft": "#30375A",
+    "side": "#0B111B", "side_hover": "#172131", "side_active": "#222D43",
+    "side_text": "#C0CAD9", "danger": "#F87171", "field": "#202B3B",
+}
+IS_DARK = False
 
 # tone -> (background, foreground)
 TONES = {
@@ -61,8 +71,23 @@ def font(size: int = 10, bold: bool = False):
     return (_FAMILY, size, "bold" if bold else "normal")
 
 
-def apply_theme(root: tk.Tk) -> None:
-    global _FAMILY
+def apply_theme(root: tk.Tk, dark: bool = False) -> None:
+    global _FAMILY, IS_DARK, TONES, METER, _BTN
+    IS_DARK = bool(dark)
+    C.clear()
+    C.update(_DARK if IS_DARK else _LIGHT)
+    if IS_DARK:
+        TONES.clear()
+        TONES.update({"ok": ("#183A30", "#86EFAC"), "mid": ("#40351C", "#FCD34D"),
+                      "risk": ("#43262C", "#FDA4AF"), "none": (C["field"], C["muted"])})
+        METER.clear()
+        METER.update({"ok": "#4ADE80", "mid": "#FBBF24", "risk": "#FB7185", "none": C["border_strong"], "primary": C["primary"]})
+    else:
+        TONES.clear()
+        TONES.update({"ok": ("#DCFCE7", "#166534"), "mid": ("#FEF3C7", "#92400E"),
+                      "risk": ("#FEE2E2", "#991B1B"), "none": ("#EEF1F6", "#6B778C")})
+        METER.clear()
+        METER.update({"ok": "#22C55E", "mid": "#F59E0B", "risk": "#EF4444", "none": "#CBD2E0", "primary": "#6366F1"})
     avail = set(tkfont.families(root))
     for fam in ("Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue",
                 "Inter", "Noto Sans", "DejaVu Sans"):
@@ -81,13 +106,17 @@ def apply_theme(root: tk.Tk) -> None:
     root.option_add("*TCombobox*Listbox.foreground", C["text"])
     root.option_add("*TCombobox*Listbox.selectBackground", C["primary"])
     root.option_add("*TCombobox*Listbox.selectForeground", "white")
+    root.option_add("*Menu.background", C["surface"])
+    root.option_add("*Menu.foreground", C["text"])
+    root.option_add("*Menu.activeBackground", C["primary"])
+    root.option_add("*Menu.activeForeground", "white")
 
     s = ttk.Style(root)
     s.theme_use("clam")
     s.configure(".", font=font(10), background=C["bg"], foreground=C["text"])
 
     field = dict(
-        fieldbackground="white", foreground=C["text"], bordercolor=C["border_strong"],
+        fieldbackground=C["surface"], foreground=C["text"], bordercolor=C["border_strong"],
         lightcolor=C["border_strong"], darkcolor=C["border_strong"], padding=(8, 6),
         insertcolor=C["text"], relief="flat",
     )
@@ -100,28 +129,38 @@ def apply_theme(root: tk.Tk) -> None:
     s.map("TEntry", **focus)
     s.configure("TSpinbox", arrowsize=12, **field)
     s.map("TSpinbox", **focus)
+    s.configure("TCheckbutton", background=C["surface"], foreground=C["text"], font=font(10))
+    s.map("TCheckbutton", background=[("active", C["surface"])], foreground=[("disabled", C["muted"])])
     s.configure("TCombobox", arrowsize=14, arrowcolor=C["muted"], background=C["surface"], **field)
     s.map(
         "TCombobox",
-        fieldbackground=[("readonly", "white")],
-        selectbackground=[("readonly", "white")],
+        fieldbackground=[("readonly", C["surface"])],
+        selectbackground=[("readonly", C["surface"])],
         selectforeground=[("readonly", C["text"])],
         **focus,
     )
 
-    s.configure("Treeview", background="white", fieldbackground="white", foreground=C["text"],
+    s.configure("Treeview", background=C["surface"], fieldbackground=C["surface"], foreground=C["text"],
                 rowheight=34, borderwidth=0, font=font(10))
     s.configure("Treeview.Heading", background=C["field"], foreground=C["muted"], font=font(9, True),
                 relief="flat", padding=(10, 8), borderwidth=0)
     s.map("Treeview", background=[("selected", C["primary_soft"])], foreground=[("selected", C["text"])])
-    s.map("Treeview.Heading", background=[("active", "#E6EAF3")])
+    s.map("Treeview.Heading", background=[("active", C["border"])])
     s.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
 
     for o in ("Vertical", "Horizontal"):
-        s.configure(f"{o}.TScrollbar", background="#CDD3DF", troughcolor=C["surface"],
-                    bordercolor=C["surface"], lightcolor="#CDD3DF", darkcolor="#CDD3DF",
+        s.configure(f"{o}.TScrollbar", background=C["border_strong"], troughcolor=C["surface"],
+                    bordercolor=C["surface"], lightcolor=C["border_strong"], darkcolor=C["border_strong"],
                     arrowcolor=C["surface"], relief="flat", arrowsize=10, gripcount=0)
-        s.map(f"{o}.TScrollbar", background=[("active", "#AEB6C8")])
+        s.map(f"{o}.TScrollbar", background=[("active", C["muted"])])
+
+    _BTN.clear()
+    _BTN.update({
+        "primary": dict(bg=C["primary"], hover=C["primary_hover"], fg="white", border=C["primary"]),
+        "secondary": dict(bg=C["surface"], hover=C["field"], fg=C["text"], border=C["border_strong"]),
+        "ghost": dict(bg=None, hover=C["field"], fg=C["muted"], border=None),
+        "danger": dict(bg=C["surface"], hover="#43262C" if IS_DARK else "#FEF2F2", fg=C["danger"], border=C["border_strong"] if IS_DARK else "#F2C6C6"),
+    })
 
 
 # ------------------------------------------------------------------ widgets
@@ -132,7 +171,7 @@ def label(parent, text="", size=10, bold=False, fg=None, **kw) -> tk.Label:
 
 
 class Card(tk.Frame):
-    """White surface with a hairline border. Put children in `.body`."""
+    """Themed surface with a hairline border. Put children in `.body`."""
 
     def __init__(self, parent, padx=18, pady=16, **kw):
         super().__init__(parent, bg=C["surface"], highlightthickness=1,
@@ -194,7 +233,7 @@ class Toggle(tk.Label):
         if self.on:
             bg, fg = self.ON[self.tone]
         else:
-            bg, fg = ("#E3E8F1" if self._over else C["field"]), C["muted"]
+            bg, fg = ((C["border"] if IS_DARK else "#E3E8F1") if self._over else C["field"]), C["muted"]
         self.configure(bg=bg, fg=fg)
 
 
@@ -219,7 +258,7 @@ class Meter(tk.Canvas):
         self.delete("all")
         r = self._mh / 2
         y = self._mh / 2
-        self.create_line(r, y, self._mw - r, y, width=self._mh, capstyle="round", fill="#E9EDF4")
+        self.create_line(r, y, self._mw - r, y, width=self._mh, capstyle="round", fill=C["border"])
         if frac > 0:
             end = r + (self._mw - 2 * r) * min(frac, 1.0)
             self.create_line(r, y, max(end, r + 0.1), y, width=self._mh, capstyle="round",
@@ -367,7 +406,38 @@ class FormDialog(tk.Toplevel):
         kind = f.get("kind", "text")
         star = "  *" if f.get("required") else ""
         label(parent, f["label"] + star, 9, True, fg=C["muted"]).pack(anchor="w", pady=(0, 5))
-        if kind == "days":
+        if kind == "date":
+            var = tk.StringVar(value=_to_text(f.get("value")))
+            wrap = tk.Frame(parent, bg=C["surface"])
+            wrap.pack(fill="x")
+            entry = ttk.Entry(wrap, textvariable=var, width=f.get("width", 20))
+            entry.pack(side="left", fill="x", expand=True)
+            Btn(wrap, "Calendar", lambda v=var: self._open_calendar(v), "secondary", small=True).pack(side="left", padx=(6, 0))
+            self._vars[key] = var
+            if self._first is None:
+                self._first = entry
+        elif kind == "optional_date":
+            value = _to_text(f.get("value"))
+            enabled = tk.BooleanVar(value=bool(value))
+            var = tk.StringVar(value=value)
+            check = ttk.Checkbutton(parent, text="Add an end date for a multi-day break", variable=enabled)
+            check.pack(anchor="w")
+            wrap = tk.Frame(parent, bg=C["surface"])
+            entry = ttk.Entry(wrap, textvariable=var, width=f.get("width", 20))
+            entry.pack(side="left", fill="x", expand=True)
+            Btn(wrap, "Calendar", lambda v=var: self._open_calendar(v), "secondary", small=True).pack(side="left", padx=(6, 0))
+
+            def toggle_end_date(*_args):
+                if enabled.get():
+                    wrap.pack(fill="x", pady=(5, 0))
+                else:
+                    wrap.pack_forget()
+
+            enabled.trace_add("write", toggle_end_date)
+            if enabled.get():
+                wrap.pack(fill="x", pady=(5, 0))
+            self._vars[key] = (var, enabled)
+        elif kind == "days":
             vars_ = {d: tk.BooleanVar(value=d in (f.get("value") or [])) for d in DAYS}
             wrap = tk.Frame(parent, bg=C["surface"])
             wrap.pack(anchor="w")
@@ -387,7 +457,7 @@ class FormDialog(tk.Toplevel):
             Btn(parent, "+ Add meeting time", lambda: self._add_meeting_row(host, {}), "ghost", small=True).pack(anchor="w", pady=(6, 0))
         elif kind == "multiline":
             text = tk.Text(parent, height=f.get("height", 7), width=f.get("width", 44),
-                           wrap="word", font=font(10), bg="white", fg=C["text"],
+                           wrap="word", font=font(10), bg=C["surface"], fg=C["text"],
                            relief="flat", highlightthickness=1,
                            highlightbackground=C["border_strong"], highlightcolor=C["primary"],
                            padx=8, pady=7)
@@ -429,6 +499,69 @@ class FormDialog(tk.Toplevel):
         if hint:
             label(parent, hint, 8, fg="#98A2B3").pack(anchor="w", pady=(3, 0))
 
+    def _open_calendar(self, var):
+        try:
+            selected = datetime.strptime(var.get().strip(), "%Y-%m-%d").date()
+        except ValueError:
+            selected = date.today()
+        month_state = [selected.year, selected.month]
+        pop = tk.Toplevel(self)
+        pop.title("Choose date")
+        pop.configure(bg=C["surface"])
+        pop.transient(self)
+        pop.resizable(False, False)
+        head = tk.Frame(pop, bg=C["surface"])
+        head.pack(fill="x", padx=14, pady=(12, 8))
+        Btn(head, "‹", lambda: move_month(-1), "ghost", small=True).pack(side="left")
+        month_title = label(head, "", 10, True, anchor="center")
+        month_title.pack(side="left", fill="x", expand=True)
+        Btn(head, "›", lambda: move_month(1), "ghost", small=True).pack(side="right")
+        days_host = tk.Frame(pop, bg=C["surface"])
+        days_host.pack(padx=12, pady=(0, 12))
+
+        def move_month(delta):
+            month_state[1] += delta
+            if month_state[1] < 1:
+                month_state[1], month_state[0] = 12, month_state[0] - 1
+            elif month_state[1] > 12:
+                month_state[1], month_state[0] = 1, month_state[0] + 1
+            render_days()
+
+        for col, day_name in enumerate(("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")):
+            label(days_host, day_name, 8, True, fg=C["muted"], anchor="center", width=4).grid(row=0, column=col, padx=1, pady=(0, 4))
+
+        def render_days():
+            year, month = month_state
+            month_title.configure(text=f"{calendar_module.month_name[month]} {year}")
+            for child in days_host.grid_slaves():
+                if int(child.grid_info().get("row", 0)) > 0:
+                    child.destroy()
+            weeks = calendar_module.Calendar(firstweekday=0).monthdatescalendar(year, month)
+            for week_idx, week in enumerate(weeks, start=1):
+                for col, day_date in enumerate(week):
+                    is_selected = day_date == selected
+                    is_today = day_date == date.today()
+                    bg = C["primary"] if is_selected else (C["primary_soft"] if is_today else C["surface"])
+                    fg = "white" if is_selected else (C["muted"] if day_date.month != month else C["text"])
+                    tk.Button(
+                        days_host, text=str(day_date.day), command=lambda d=day_date: choose_date(d),
+                        font=font(9, is_selected or is_today), width=3, padx=2, pady=4,
+                        relief="flat", bd=0, bg=bg, fg=fg, activebackground=C["primary_soft"],
+                        activeforeground=C["text"], cursor="hand2",
+                    ).grid(row=week_idx, column=col, padx=1, pady=1)
+
+        def choose_date(day_date):
+            var.set(day_date.isoformat())
+            pop.destroy()
+
+        pop.bind("<Escape>", lambda _e: pop.destroy())
+        pop.update_idletasks()
+        x = self.winfo_rootx() + 30
+        y = self.winfo_rooty() + 40
+        pop.geometry(f"+{max(0, x)}+{max(0, y)}")
+        render_days()
+        pop.grab_set()
+
     def _fail(self, msg: str):
         self.error.configure(text=msg)
 
@@ -468,6 +601,19 @@ class FormDialog(tk.Toplevel):
                 if f.get("required") and not lines:
                     return self._fail(f"Enter at least one name for “{name}”.")
                 out[key] = lines
+                continue
+            if kind == "optional_date":
+                var, enabled = self._vars[key]
+                raw = var.get().strip()
+                if not enabled.get():
+                    out[key] = None
+                    continue
+                if not raw:
+                    return self._fail("Choose an end date for the multi-day break.")
+                try:
+                    out[key] = datetime.strptime(raw, "%Y-%m-%d").date()
+                except ValueError:
+                    return self._fail("The end date must be a date like 2025-09-02.")
                 continue
             if kind == "time":
                 value = self._vars[key].get().strip()

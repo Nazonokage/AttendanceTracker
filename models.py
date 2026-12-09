@@ -306,6 +306,7 @@ class Settings:
     attendance_weight: float = 0.10  # out of 1.0 (10%)
     max_sessions: int = 60
     max_students: int = 50
+    dark_mode: bool = False
 
     def __post_init__(self):
         if not self.terms:
@@ -348,6 +349,7 @@ class Settings:
             "attendance_weight": self.attendance_weight,
             "max_sessions": self.max_sessions,
             "max_students": self.max_students,
+            "dark_mode": self.dark_mode,
         }
 
     @classmethod
@@ -366,6 +368,7 @@ class Settings:
             attendance_weight=float(data.get("attendance_weight", 0.10)),
             max_sessions=int(data.get("max_sessions", 60)),
             max_students=int(data.get("max_students", 50)),
+            dark_mode=bool(data.get("dark_mode", False)),
         )
         if data.get("terms"):
             s.terms = [Term.from_dict(t) for t in data["terms"]]
@@ -377,6 +380,7 @@ class AttendanceProject:
     settings: Settings = field(default_factory=Settings)
     no_class_dates: List[NoClassRange] = field(default_factory=list)
     subjects: List[Subject] = field(default_factory=list)
+    deleted_subjects: List[Dict[str, Any]] = field(default_factory=list)
 
     # ---------- schedule generation ----------
     def is_no_class(self, d: date) -> bool:
@@ -530,11 +534,19 @@ class AttendanceProject:
 
     # ---------- persistence ----------
     def to_dict(self) -> dict:
+        self.prune_expired_trash()
         return {
             "settings": self.settings.to_dict(),
             "no_class_dates": [r.to_dict() for r in self.no_class_dates],
             "subjects": [s.to_dict() for s in self.subjects],
+            "deleted_subjects": self.deleted_subjects,
         }
+
+    def prune_expired_trash(self, today: Optional[date] = None) -> None:
+        today = today or datetime.now().date()
+        cutoff = today - timedelta(days=30)
+        self.deleted_subjects = [entry for entry in self.deleted_subjects
+                                 if _parse_date(entry.get("deleted_on")) and _parse_date(entry["deleted_on"]) >= cutoff]
 
     @classmethod
     def from_dict(cls, data: dict) -> "AttendanceProject":
@@ -542,6 +554,7 @@ class AttendanceProject:
             settings=Settings.from_dict(data.get("settings", {})),
             no_class_dates=[NoClassRange.from_dict(r) for r in data.get("no_class_dates", [])],
             subjects=[Subject.from_dict(s) for s in data.get("subjects", [])],
+            deleted_subjects=list(data.get("deleted_subjects", [])),
         )
 
     def save_json(self, path: str) -> None:
