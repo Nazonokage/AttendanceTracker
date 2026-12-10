@@ -697,8 +697,10 @@ class AttendanceApp(tk.Tk):
         wanted = {day_map[d] for d in sub.meeting_days if d in day_map}
         sub.sessions = [
             s for s in sub.sessions
-            if s.held or any(v is not None for v in s.marks.values()) or s.date == today or s.date in custom_dates
-            or (s.date < today and s.date.weekday() in wanted and not self.project.is_no_class(s.date))
+            if s.date is not None and (
+                s.held or any(v is not None for v in s.marks.values()) or s.date == today or s.date in custom_dates
+                or (s.date < today and s.date.weekday() in wanted and not self.project.is_no_class(s.date))
+            )
         ]
         # Backfill any missed past scheduled dates between classes_start and today
         existing_dates = {s.date for s in sub.sessions}
@@ -1156,9 +1158,9 @@ class AttendanceApp(tk.Tk):
 
         # students table
         cols = ["#", "Last name", "First name"] + [t.name for t in s.terms] + ["Semester %", "Grade", "Status"]
-        widths = [44, 130, 130] + [90] * len(s.terms) + [100, 80, 120]
+        widths = [44, 160, 160] + [82] * len(s.terms) + [96, 76, 110]
         label(self.ov_students_host, f"  {sub.name}", 11, True).pack(fill="x", pady=(14, 8))
-        tree = self._tree(self.ov_students_host, cols, widths)
+        tree = self._tree(self.ov_students_host, cols, widths, name_col=(1, 2))
         self._bind_student_table(tree, "overview")
         tree.tag_configure("risk", background=TONES["risk"][0], foreground=TONES["risk"][1])
         for display_i, i in enumerate(self._student_indices(sub)):
@@ -1216,7 +1218,9 @@ class AttendanceApp(tk.Tk):
         self.stud_sub = self._section_head(
             right.body, "Students", " ",
             lambda r: Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"))
-        self.stud_tree = self._tree(right.body, ("#", "ID / Number", "Last name", "First name", "Added"), (44, 105, 130, 130, 90))
+        self.stud_tree = self._tree(
+            right.body, ("#", "ID / Number", "Last name", "First name", "Added"), (44, 105, 130, 130, 90), name_col=(2, 3)
+        )
         self._bind_student_table(self.stud_tree, "classlist")
         self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student())
         bar = tk.Frame(right.body, bg=C["surface"])
@@ -1597,6 +1601,7 @@ class AttendanceApp(tk.Tk):
 
     def _refresh_holidays(self):
         self.hol_tree.delete(*self.hol_tree.get_children())
+        self.project.no_class_dates = [r for r in self.project.no_class_dates if r.from_date is not None]
         for r in self.project.no_class_dates:
             self.hol_tree.insert("", tk.END, values=(
                 r.from_date.isoformat(), r.to_date.isoformat() if r.to_date else "—", r.reason))
@@ -1751,7 +1756,7 @@ class AttendanceApp(tk.Tk):
 
         self.seat_roster_panel = tk.Frame(self.seat_side_host, bg=C["surface"])
         self.seat_roster_tree = self._tree(
-            self.seat_roster_panel, ("Last name", "First name", "Seat", "Lock"), (95, 95, 65, 50), name_col=0
+            self.seat_roster_panel, ("Last name", "First name", "Seat", "Lock"), (95, 95, 65, 50), name_col=(0, 1)
         )
         self._bind_student_table(self.seat_roster_tree, "seating")
         self.seat_roster_tree.tag_configure("unseated", background=TONES["mid"][0], foreground=TONES["mid"][1])

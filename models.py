@@ -14,10 +14,10 @@ from copy import deepcopy
 def _parse_date(value) -> Optional[date]:
     if value is None or value == "":
         return None
-    if isinstance(value, date):
-        return value
     if isinstance(value, datetime):
         return value.date()
+    if isinstance(value, date):
+        return value
     if isinstance(value, str):
         for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y"):
             try:
@@ -72,11 +72,13 @@ class Term:
 
 @dataclass
 class NoClassRange:
-    from_date: date
+    from_date: Optional[date]
     to_date: Optional[date] = None  # None = single day
     reason: str = ""
 
     def contains(self, d: date) -> bool:
+        if not self.from_date:
+            return False
         end = self.to_date or self.from_date
         return self.from_date <= d <= end
 
@@ -90,7 +92,7 @@ class NoClassRange:
     @classmethod
     def from_dict(cls, data: dict) -> "NoClassRange":
         return cls(
-            from_date=_parse_date(data["from_date"]),
+            from_date=_parse_date(data.get("from_date")),
             to_date=_parse_date(data.get("to_date")),
             reason=data.get("reason", ""),
         )
@@ -334,7 +336,7 @@ class Subject:
             meeting_schedule=schedule,
             created_on=_parse_date(data.get("created_on")),
             students=[Student.from_dict(s) for s in data.get("students", [])],
-            sessions=[Session.from_dict(s) for s in data.get("sessions", [])],
+            sessions=[sess for sess in (Session.from_dict(s) for s in data.get("sessions", [])) if sess.date is not None],
             seating_rows=data.get("seating_rows", 5),
             seating_cols=data.get("seating_cols", 6),
             seating_layout=data.get("seating_layout", []),
