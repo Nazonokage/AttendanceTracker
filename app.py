@@ -719,12 +719,11 @@ class AttendanceApp(tk.Tk):
             self._after_mark_change()
 
     def _open_daily_view(self) -> None:
+        self.show_page("attendance")
         if any(s.students for s in self.project.subjects):
-            self.show_page("attendance")
             self.status.set("Roster loaded. Mark today's meeting.")
         else:
-            self.show_page("classlist")
-            self.status.set("No class data yet. Follow the Quick Start guide (F1) to add your first subject.")
+            self.status.set("No class data yet. Add a class from Class list, then take attendance here.")
         if self._first_run or not self.project.subjects:
             self.after(120, lambda: self._open_guide("quickstart"))
 
