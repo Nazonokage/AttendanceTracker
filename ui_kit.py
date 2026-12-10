@@ -11,12 +11,13 @@ from typing import Callable, Dict, List, Optional
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 YEAR_LEVEL_CHOICES = [""] + [
-    "Elementary · Grade 1", "Elementary · Grade 2", "Elementary · Grade 3",
-    "Elementary · Grade 4", "Elementary · Grade 5", "Elementary · Grade 6",
-    "Junior High · Grade 7", "Junior High · Grade 8", "Junior High · Grade 9",
-    "Junior High · Grade 10", "Senior High · Grade 11", "Senior High · Grade 12",
     "College · Year 1", "College · Year 2", "College · Year 3",
     "College · Year 4", "College · Year 5",
+    "Senior High · Grade 11", "Senior High · Grade 12",
+    "Junior High · Grade 7", "Junior High · Grade 8", "Junior High · Grade 9",
+    "Junior High · Grade 10",
+    "Elementary · Grade 1", "Elementary · Grade 2", "Elementary · Grade 3",
+    "Elementary · Grade 4", "Elementary · Grade 5", "Elementary · Grade 6",
 ]
 START_TIME_CHOICES = [""] + [
     (datetime(2000, 1, 1, 6) + timedelta(minutes=minutes)).strftime("%I:%M %p")

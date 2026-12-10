@@ -6,7 +6,7 @@ College-Attendance-Sheet-ICC-Updated.xlsx with flexible terms and formulas.
 from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import (
     Font, Fill, PatternFill, Alignment, Border, Side, NamedStyle, numbers
 )
@@ -14,7 +14,10 @@ from openpyxl.utils import get_column_letter
 from openpyxl.formatting.rule import FormulaRule, CellIsRule
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from models import AttendanceProject, Subject, Settings
+from models import (
+    AttendanceProject, NoClassRange, Session, Settings, Student, Subject, Term,
+    _parse_date, parse_student_name,
+)
 
 
 # Colors
@@ -86,10 +89,14 @@ def _write_settings(wb: Workbook, project: AttendanceProject):
         row = 12 + i
         ws.cell(row, 1, term.name).font = BLUE_INPUT
         ws.cell(row, 1).fill = YELLOW
-        cell = ws.cell(row, 2, term.ends_on)
-        cell.number_format = "YYYY-MM-DD"
-        cell.font = BLUE_INPUT
-        cell.fill = YELLOW
+        cell = ws.cell(row, 2, term.ends_on if term.ends_on else "—")
+        if term.ends_on:
+            cell.number_format = "YYYY-MM-DD"
+            cell.font = BLUE_INPUT
+            cell.fill = YELLOW
+        else:
+            cell.font = NORMAL
+            cell.alignment = CENTER
 
     # THRESHOLDS
     start = 12 + len(s.terms) + 2
@@ -382,9 +389,9 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     ws.merge_cells("J2:N2")
 
     # ---- Term summary header row ----
-    # Columns: No | Name | Date Added | term%... | TOTAL PRESENT | SESSIONS HELD | SEMESTER % | ATT GRADE | STATUS | then session columns
+    # Columns: No | ID Number | Name (Lastname, Firstname) | term%... | TOTAL PRESENT | SESSIONS HELD | SEMESTER % | ATT GRADE | STATUS | then session columns
     term_names = [t.name for t in s.terms]
-    summary_headers = ["No.", "NAME OF STUDENTS", "DATE ADDED"] + term_names + [
+    summary_headers = ["No.", "ID NUMBER", "NAME OF STUDENTS"] + term_names + [
         "TOTAL PRESENT", "SESSIONS HELD", "SEMESTER %",
         f"ATTENDANCE GRADE (out of {s.attendance_weight*100:.0f}%)", "STATUS"
     ]
@@ -392,24 +399,32 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
 
     # --- Session meta rows ---
     meta_start_col = first_session_col
-    for si, sess in enumerate(subject.sessions):
+    active_sessions = [
+        sess for sess in subject.sessions
+        if sess.held or any(v is not None for v in sess.marks.values())
+    ]
+    total_session_cols = max(len(active_sessions), s.max_sessions)
+    for si in range(total_session_cols):
         col = meta_start_col + si
+        sess = active_sessions[si] if si < len(active_sessions) else None
+        has_activity = sess is not None
         # term
-        ws.cell(6, col, sess.term_name).font = Font(name="Arial", bold=True, size=8)
+        ws.cell(6, col, sess.term_name if has_activity else "").font = Font(name="Arial", bold=True, size=8)
         ws.cell(6, col).alignment = CENTER
         ws.cell(6, col).border = THIN
         # date
-        c = ws.cell(7, col, sess.date)
-        c.number_format = "YYYY-MM-DD"
+        c = ws.cell(7, col, sess.date if has_activity else "")
+        if has_activity:
+            c.number_format = "YYYY-MM-DD"
         c.font = Font(name="Arial", size=8)
         c.alignment = CENTER
         c.border = THIN
         # day
-        ws.cell(8, col, sess.day_name).font = Font(name="Arial", size=8)
+        ws.cell(8, col, sess.day_name if has_activity else "").font = Font(name="Arial", size=8)
         ws.cell(8, col).alignment = CENTER
         ws.cell(8, col).border = THIN
         # held indicator
-        held_val = 1 if (sess.held or any(v is not None for v in sess.marks.values())) else 0
+        held_val = 1 if has_activity else 0
         ws.cell(9, col, held_val).font = Font(name="Arial", size=8)
         ws.cell(9, col).alignment = CENTER
         ws.cell(9, col).border = THIN
@@ -430,7 +445,7 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         cell.border = THIN
 
     # Session number headers
-    for si in range(len(subject.sessions)):
+    for si in range(total_session_cols):
         col = first_session_col + si
         cell = ws.cell(student_header_row, col, si + 1)
         cell.font = HEADER_FONT
@@ -445,20 +460,20 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
 
         ws.cell(row, 1, i + 1).border = THIN
         ws.cell(row, 1).alignment = CENTER
-        name_cell = ws.cell(row, 2, student.name)
+
+        id_cell = ws.cell(row, 2, student.id if student.id else "—")
+        id_cell.border = THIN
+        id_cell.alignment = CENTER
+        if student.id:
+            id_cell.font = BLUE_INPUT
+            id_cell.fill = YELLOW
+        else:
+            id_cell.font = NORMAL
+
+        name_cell = ws.cell(row, 3, student.last_first_name)
         name_cell.border = THIN
         name_cell.font = BLUE_INPUT
         name_cell.fill = YELLOW
-
-        added_cell = ws.cell(row, 3, student.added_on if student.added_on else "—")
-        added_cell.border = THIN
-        added_cell.alignment = CENTER
-        if student.added_on:
-            added_cell.number_format = "YYYY-MM-DD"
-            added_cell.font = BLUE_INPUT
-            added_cell.fill = YELLOW
-        else:
-            added_cell.font = NORMAL
 
         # term %
         for ti, t in enumerate(s.terms):
@@ -502,9 +517,10 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
             status_cell.fill = PatternFill("solid", fgColor="FFEB9C")
 
         # session marks
-        for si, sess in enumerate(subject.sessions):
+        for si in range(total_session_cols):
             col = first_session_col + si
-            mark = sess.marks.get(i)
+            sess = active_sessions[si] if si < len(active_sessions) else None
+            mark = sess.marks.get(i) if sess else None
             cell = ws.cell(row, col, mark if mark is not None else "")
             cell.border = THIN
             cell.alignment = CENTER
@@ -539,15 +555,15 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
 
     # Column widths
     ws.column_dimensions["A"].width = 6
-    ws.column_dimensions["B"].width = 28
-    ws.column_dimensions["C"].width = 13
+    ws.column_dimensions["B"].width = 15
+    ws.column_dimensions["C"].width = 30
     for col in range(4, first_session_col):
         w = 19 if col == first_session_col - 2 else 14
         ws.column_dimensions[get_column_letter(col)].width = w
-    for col in range(first_session_col, first_session_col + len(subject.sessions)):
+    for col in range(first_session_col, first_session_col + total_session_cols):
         ws.column_dimensions[get_column_letter(col)].width = 12
 
-    # freeze panes: freeze No., Name, Date Added and header rows
+    # freeze panes: freeze No., ID Number, Name and header rows
     ws.freeze_panes = "D11"
 
 
@@ -580,3 +596,161 @@ def export_to_excel(project: AttendanceProject, path: str) -> str:
     wb = build_workbook(project)
     wb.save(path)
     return path
+
+
+def _clean_cell_text(val) -> str:
+    if val is None:
+        return ""
+    s = str(val).strip()
+    return "" if s == "—" else s
+
+
+def import_from_excel(path: str) -> AttendanceProject:
+    """Import an AttendanceProject from a Rollbook-exported .xlsx workbook."""
+    wb = load_workbook(path, data_only=True)
+    settings = Settings()
+    no_class_dates = []
+    subjects = []
+
+    if "Settings" in wb.sheetnames:
+        ws = wb["Settings"]
+        settings.program = _clean_cell_text(ws["B3"].value) or settings.program
+        settings.instructor = _clean_cell_text(ws["B4"].value) or settings.instructor
+        settings.semester = _clean_cell_text(ws["B5"].value) or settings.semester
+        settings.classes_start = _parse_date(ws["B6"].value) or settings.classes_start
+        if isinstance(ws["B7"].value, (int, float)):
+            settings.max_sessions = int(ws["B7"].value)
+        if isinstance(ws["B8"].value, (int, float)):
+            settings.max_students = int(ws["B8"].value)
+
+        parsed_terms = []
+        row = 12
+        while row <= ws.max_row:
+            tname = _clean_cell_text(ws.cell(row, 1).value)
+            if not tname or tname.startswith("PERFORMANCE"):
+                break
+            tends = _parse_date(ws.cell(row, 2).value)
+            parsed_terms.append(Term(tname, tends))
+            row += 1
+        if parsed_terms:
+            settings.terms = parsed_terms
+            settings.active_term = parsed_terms[0].name
+
+        for r in range(1, ws.max_row + 1):
+            label = _clean_cell_text(ws.cell(r, 1).value)
+            val = ws.cell(r, 2).value
+            if label == "Excellent: at or above" and isinstance(val, (int, float)):
+                settings.excellent_threshold = float(val)
+            elif label == "Satisfactory: at or above" and isinstance(val, (int, float)):
+                settings.satisfactory_threshold = float(val)
+            elif label == "Attendance weight" and isinstance(val, (int, float)):
+                settings.attendance_weight = float(val)
+            elif label == "Label for top band" and _clean_cell_text(val):
+                settings.excellent_label = _clean_cell_text(val)
+            elif label == "Label for middle band" and _clean_cell_text(val):
+                settings.satisfactory_label = _clean_cell_text(val)
+            elif label == "Label for low band" and _clean_cell_text(val):
+                settings.atrisk_label = _clean_cell_text(val)
+
+    if "No-Class Dates" in wb.sheetnames:
+        ws = wb["No-Class Dates"]
+        for r in range(4, ws.max_row + 1):
+            d_from = _parse_date(ws.cell(r, 1).value)
+            if not d_from:
+                continue
+            d_to = _parse_date(ws.cell(r, 2).value)
+            reason = _clean_cell_text(ws.cell(r, 3).value)
+            no_class_dates.append(NoClassRange(d_from, d_to, reason))
+
+    skip_sheets = {"Overview", "Settings", "No-Class Dates"}
+    for title in wb.sheetnames:
+        if title in skip_sheets:
+            continue
+        ws = wb[title]
+        sub_name = _clean_cell_text(ws["B2"].value) or title
+        class_info = _clean_cell_text(ws["B3"].value)
+        year_level, section = "", class_info
+        if "·" in class_info:
+            parts = [p.strip() for p in class_info.split("·", 1)]
+            year_level, section = parts[0], parts[1]
+        meets_raw = _clean_cell_text(ws["B4"].value)
+        meeting_days = [d.strip() for d in meets_raw.split("/") if d.strip()] or ["Mon", "Wed"]
+        sched_raw = _clean_cell_text(ws["G3"].value)
+        created_on = _parse_date(ws["G4"].value)
+
+        # Locate header columns on row 10
+        header_row = 10
+        id_col = name_col = status_col = None
+        for c in range(1, ws.max_column + 1):
+            h = _clean_cell_text(ws.cell(header_row, c).value).upper()
+            if h == "ID NUMBER":
+                id_col = c
+            elif h == "NAME OF STUDENTS":
+                name_col = c
+            elif h == "STATUS":
+                status_col = c
+        if name_col is None:
+            name_col = 3 if id_col == 2 else 2
+        first_session_col = (status_col + 1) if status_col else 13
+
+        students = []
+        student_rows = []
+        for r in range(header_row + 1, ws.max_row + 1):
+            raw_name = _clean_cell_text(ws.cell(r, name_col).value)
+            if not raw_name or raw_name.upper() == "CLASS AVERAGE":
+                break
+            sid = _clean_cell_text(ws.cell(r, id_col).value) if id_col else ""
+            first, last = parse_student_name(raw_name)
+            full_name = f"{first} {last}".strip() or raw_name
+            students.append(Student(name=full_name, first_name=first, last_name=last, id=sid or None))
+            student_rows.append(r)
+
+        sessions = []
+        for c in range(first_session_col, ws.max_column + 1):
+            s_date = _parse_date(ws.cell(7, c).value)
+            if not s_date:
+                continue
+            term_name = _clean_cell_text(ws.cell(6, c).value) or (settings.term_for_date(s_date) or "")
+            day_name = _clean_cell_text(ws.cell(8, c).value) or s_date.strftime("%a")
+            held_cell = ws.cell(9, c).value
+            marks = {}
+            for s_idx, r in enumerate(student_rows):
+                mv = ws.cell(r, c).value
+                if mv is None or mv == "":
+                    continue
+                try:
+                    fv = float(mv)
+                    marks[s_idx] = int(fv) if fv.is_integer() else fv
+                except (TypeError, ValueError):
+                    continue
+            held = bool(held_cell == 1 or str(held_cell).strip() == "1" or marks)
+            sessions.append(Session(date=s_date, day_name=day_name, term_name=term_name, held=held, marks=marks))
+
+        sessions.sort(key=lambda s: s.date)
+        sub = Subject(
+            name=sub_name,
+            section=section,
+            year_level=year_level,
+            meeting_days=meeting_days,
+            created_on=created_on,
+            students=students,
+            sessions=sessions,
+        )
+        if sched_raw:
+            sub.meeting_schedule = []
+            for item in sched_raw.split(";"):
+                item = item.strip()
+                if not item:
+                    continue
+                parts = item.split(maxsplit=1)
+                day = parts[0]
+                times = parts[1].replace("-", "–").split("–") if len(parts) > 1 else []
+                sub.meeting_schedule.append({
+                    "day": day,
+                    "start_time": times[0].strip() if len(times) > 0 else "",
+                    "end_time": times[1].strip() if len(times) > 1 else "",
+                })
+        sub.ensure_seating()
+        subjects.append(sub)
+
+    return AttendanceProject(settings=settings, no_class_dates=no_class_dates, subjects=subjects)

@@ -10,15 +10,16 @@ import random
 import sys
 import tkinter as tk
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from tkinter import ttk, messagebox, filedialog
 from typing import Dict, List, Optional, Tuple
 
-from excel_export import export_to_excel
+from excel_export import export_to_excel, import_from_excel
 from excel_preview import ExcelPreviewDialog
 from guide import GuideDialog
 from models import (
-    AttendanceProject, NoClassRange, Student, Subject, Term, default_project, sample_project,
+    AttendanceProject, NoClassRange, Student, Subject, Term,
+    capitalize_name, default_project, parse_student_name, sample_project,
 )
 from storage import has_saved_project, load_project, save_project
 from ui_kit import (
@@ -62,6 +63,14 @@ class AttendanceApp(tk.Tk):
         self._pending_student_idx: Optional[int] = None
         self._highlighted_seat: Optional[Tuple[int, int]] = None
         self._seat_side_tab = "roster"
+        self._student_sort_by: Optional[str] = None
+        self._student_sort_reverse = False
+        self._student_column_orders = {
+            "classlist": ["#", "ID / Number", "Last name", "First name", "Added"],
+            "overview": ["#", "Last name", "First name"],
+            "seating": ["Last name", "First name", "Seat", "Lock"],
+        }
+        self._attendance_name_order = ["last_name", "first_name"]
 
         self.status = tk.StringVar(value="Ready")
         self._initialize_interface()
@@ -112,6 +121,7 @@ class AttendanceApp(tk.Tk):
         file_m.add_command(label="Save JSON", command=self._save_json)
         file_m.add_command(label="Save JSON As…", command=self._save_json_as)
         file_m.add_separator()
+        file_m.add_command(label="Import Excel…", command=self._import_excel)
         file_m.add_command(label="Preview Excel…", command=self._preview_excel)
         file_m.add_command(label="Export Excel…", command=self._export_excel)
         file_m.add_separator()
@@ -304,13 +314,223 @@ class AttendanceApp(tk.Tk):
         tree = ttk.Treeview(wrap, columns=columns, show="headings", selectmode="browse", **kw)
         vsb = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=vsb.set)
+        name_cols = set(name_col if isinstance(name_col, (tuple, list, set)) else (name_col,))
         for i, col in enumerate(columns):
-            tree.heading(col, text=col, anchor="w" if i == name_col else "center")
-            tree.column(col, width=widths[i], anchor="w" if i == name_col else "center",
-                        stretch=(i == name_col), minwidth=110 if i == name_col else 50)
+            tree.heading(col, text=col, anchor="w" if i in name_cols else "center")
+            tree.column(col, width=widths[i], anchor="w" if i in name_cols else "center",
+                        stretch=(i in name_cols), minwidth=85 if i in name_cols else 50)
         vsb.pack(side="right", fill="y")
         tree.pack(side="left", fill="both", expand=True)
         return tree
+
+    @staticmethod
+    def _student_sort_value(student: Student, key: str):
+        first, last = AttendanceApp._student_name_parts(student)
+        if key == "id":
+            return (not bool(student.id), (student.id or "").casefold(), last.casefold(), first.casefold())
+        if key == "first_name":
+            return (first.casefold(), last.casefold(), (student.id or "").casefold())
+        return (last.casefold(), first.casefold(), (student.id or "").casefold())
+
+    @staticmethod
+    def _student_name_parts(student: Student) -> Tuple[str, str]:
+        first = capitalize_name(student.first_name)
+        last = capitalize_name(student.last_name)
+        if not first and not last and student.name:
+            return parse_student_name(student.name)
+        if not first and student.name:
+            parsed_first, parsed_last = parse_student_name(student.name)
+            return parsed_first or capitalize_name(student.name), last or parsed_last
+        if not last and student.name:
+            parsed_first, parsed_last = parse_student_name(student.name)
+            if parsed_last and capitalize_name(student.name) != first:
+                last = parsed_last
+        return first, last
+
+    def _student_indices(self, sub: Subject) -> List[int]:
+        indices = list(range(len(sub.students)))
+        if self._student_sort_by in ("last_name", "first_name", "id"):
+            indices.sort(key=lambda i: self._student_sort_value(sub.students[i], self._student_sort_by),
+                         reverse=self._student_sort_reverse)
+        return indices
+
+    def _sort_students_by(self, key: str):
+        if self._student_sort_by == key:
+            self._student_sort_reverse = not self._student_sort_reverse
+        else:
+            self._student_sort_by = key
+            self._student_sort_reverse = False
+        session_idx = self.session_combo.current() if hasattr(self, "session_combo") else -1
+        self._refresh_attendance()
+        if session_idx >= 0 and self.session_combo["values"]:
+            self.session_combo.current(min(session_idx, len(self.session_combo["values"]) - 1))
+            self._sync_session_term()
+            self._paint_att()
+        self._load_students_for_current()
+        self._refresh_overview()
+        self._refresh_seating()
+    def _sort_heading(self, key: str, title: str) -> str:
+        if self._student_sort_by != key:
+            return title
+        return f"{title} {'↓' if self._student_sort_reverse else '↑'}"
+
+    def _bind_student_table(self, tree: ttk.Treeview, view: str):
+        if view == "classlist":
+            cols = self._student_column_orders[view]
+            tree["displaycolumns"] = cols
+            keys = {"First name": "first_name", "Last name": "last_name", "ID / Number": "id"}
+            for col, key in keys.items():
+                tree.heading(col, text=self._sort_heading(key, col), command=lambda k=key: self._sort_students_by(k))
+            tree.bind("<Motion>", lambda e: self._student_tree_hover(tree, e))
+        elif view == "seating":
+            tree["displaycolumns"] = self._student_column_orders[view]
+            for col, key in (("First name", "first_name"), ("Last name", "last_name")):
+                tree.heading(col, text=self._sort_heading(key, col), command=lambda k=key: self._sort_students_by(k))
+            tree.bind("<Motion>", lambda e: self._student_tree_hover(tree, e))
+        elif view == "overview":
+            tree["displaycolumns"] = self._student_column_orders[view] + [
+                c for c in tree["columns"] if c not in self._student_column_orders[view]
+            ]
+            for col, key in (("First name", "first_name"), ("Last name", "last_name")):
+                tree.heading(col, text=self._sort_heading(key, col), command=lambda k=key: self._sort_students_by(k))
+            tree.bind("<Motion>", lambda e: self._student_tree_hover(tree, e))
+        self._bind_tree_column_drag(tree, view)
+
+    def _student_tree_hover(self, tree: ttk.Treeview, event):
+        if tree.identify_region(event.x, event.y) != "heading":
+            return
+        col_idx = int(tree.identify_column(event.x).lstrip("#") or 0) - 1
+        display = list(tree["displaycolumns"])
+        if 0 <= col_idx < len(display) and display[col_idx] in ("First name", "Last name", "ID / Number"):
+            self.status.set("Click First name, Last name, or ID to sort ascending / descending · Drag headers to reorder")
+
+    def _bind_tree_column_drag(self, tree: ttk.Treeview, view: str):
+        drag = {"source": None}
+
+        def press(event):
+            if tree.identify_region(event.x, event.y) == "heading":
+                display = list(tree["displaycolumns"])
+                idx = int(tree.identify_column(event.x).lstrip("#") or 0) - 1
+                if 0 <= idx < len(display) and display[idx] in ("First name", "Last name"):
+                    drag["source"] = idx
+
+        def release(event):
+            source = drag.pop("source", None)
+            if source is None or tree.identify_region(event.x, event.y) != "heading":
+                return
+            display = list(tree["displaycolumns"])
+            target = int(tree.identify_column(event.x).lstrip("#") or 0) - 1
+            if 0 <= target < len(display) and target != source:
+                display[source], display[target] = display[target], display[source]
+                self._student_column_orders[view] = display
+                tree["displaycolumns"] = display
+                return "break"
+
+        tree.bind("<ButtonPress-1>", press, add="+")
+        tree.bind("<ButtonRelease-1>", release, add="+")
+
+    def _att_drag_target(self, x_root: int) -> Optional[str]:
+        for k, lbl in self.att_name_headings.items():
+            x0 = lbl.winfo_rootx()
+            if x0 <= x_root <= x0 + lbl.winfo_width():
+                return k
+        return None
+
+    def _bind_attendance_name_heading(self, widget, key: str):
+        widget.configure(cursor="hand2", bg=C["field"], padx=6, pady=9)
+        def enter(_event=None):
+            self.status.set("Click First name or Last name to sort ascending / descending · Drag headers to swap")
+        widget.bind("<Enter>", enter)
+
+        def press(event):
+            self._attendance_drag_source = key
+            self._attendance_drag_start_x = event.x_root
+            self._attendance_dragging = False
+            self._attendance_drag_ghost = None
+
+        def motion(event):
+            source = getattr(self, "_attendance_drag_source", None)
+            if source != key:
+                return
+            if not getattr(self, "_attendance_dragging", False):
+                if abs(event.x_root - getattr(self, "_attendance_drag_start_x", event.x_root)) < 5:
+                    return
+                self._attendance_dragging = True
+                widget.configure(cursor="fleur", bg=C["surface"], fg=C["muted"])
+                ghost = tk.Toplevel(self)
+                ghost.overrideredirect(True)
+                ghost.attributes("-topmost", True)
+                try:
+                    ghost.attributes("-alpha", 0.92)
+                except tk.TclError:
+                    pass
+                ghost.configure(bg=C["primary"])
+                title = "First name" if key == "first_name" else "Last name"
+                tk.Label(
+                    ghost, text=f"⇄  {title}", bg=C["primary"], fg="#FFFFFF",
+                    font=font(9, True), padx=10, pady=4,
+                ).pack()
+                self._attendance_drag_ghost = ghost
+            ghost = getattr(self, "_attendance_drag_ghost", None)
+            if ghost is not None and ghost.winfo_exists():
+                ghost.geometry(f"+{event.x_root + 16}+{event.y_root + 14}")
+            target_key = self._att_drag_target(event.x_root)
+            for k, lbl in self.att_name_headings.items():
+                if k == source:
+                    continue
+                if target_key == k:
+                    lbl.configure(bg=C["primary_soft"], fg=C["primary"])
+                else:
+                    lbl.configure(bg=C["field"], fg=C["muted"])
+
+        def release(event):
+            source = getattr(self, "_attendance_drag_source", None)
+            dragging = getattr(self, "_attendance_dragging", False)
+            ghost = getattr(self, "_attendance_drag_ghost", None)
+            self._attendance_drag_source = None
+            self._attendance_dragging = False
+            self._attendance_drag_ghost = None
+            if ghost is not None and ghost.winfo_exists():
+                ghost.destroy()
+            for lbl in self.att_name_headings.values():
+                lbl.configure(cursor="hand2", bg=C["field"], fg=C["muted"])
+            target_key = self._att_drag_target(event.x_root)
+            if dragging and source and target_key and source != target_key:
+                self._swap_attendance_name_order()
+                return "break"
+            if not dragging and source == key:
+                self._sort_students_by(key)
+
+        widget.bind("<ButtonPress-1>", press)
+        widget.bind("<B1-Motion>", motion)
+        widget.bind("<ButtonRelease-1>", release)
+
+    def _swap_attendance_name_order(self):
+        self._attendance_name_order = [self._attendance_name_order[1], self._attendance_name_order[0]]
+        self._render_att_name_headings()
+        self._build_att_rows()
+        for lbl in self.att_name_headings.values():
+            lbl.configure(bg=C["primary_soft"], fg=C["primary"])
+        def step2():
+            for lbl in self.att_name_headings.values():
+                if lbl.winfo_exists():
+                    lbl.configure(bg=C["surface"], fg=C["muted"])
+        def step3():
+            for lbl in self.att_name_headings.values():
+                if lbl.winfo_exists():
+                    lbl.configure(bg=C["field"], fg=C["muted"])
+        self.after(110, step2)
+        self.after(220, step3)
+
+    def _render_att_name_headings(self):
+        if not hasattr(self, "att_name_headings"):
+            return
+        for idx, key in enumerate(self._attendance_name_order):
+            col = 1 if idx == 0 else 3
+            title = "First name" if key == "first_name" else "Last name"
+            heading = self.att_name_headings[key]
+            heading.configure(text=self._sort_heading(key, title))
+            heading.grid(row=0, column=col, sticky="nsew")
 
     def _section_head(self, parent, title, sub="", right=None):
         row = tk.Frame(parent, bg=parent.cget("bg"))
@@ -345,8 +565,10 @@ class AttendanceApp(tk.Tk):
         self.session_combo = ttk.Combobox(row, textvariable=self.session_var, state="readonly", width=48)
         self.session_combo.pack(side="left", padx=6)
         self.session_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_session_selected())
+        self.session_combo.bind("<MouseWheel>", lambda _e: "break")
         Btn(row, "▶", self._next_session, "ghost", small=True).pack(side="left")
         Btn(row, "Today", self._jump_to_today, "secondary", small=True).pack(side="left", padx=(6, 0))
+        Btn(row, "+ Date", self._add_custom_session_date, "ghost", small=True).pack(side="left", padx=(4, 0))
 
         controls = tk.Frame(bar.body, bg=C["surface"])
         controls.pack(fill="x", pady=(10, 0))
@@ -357,15 +579,34 @@ class AttendanceApp(tk.Tk):
         self.session_term_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_session_term_selected())
         Btn(controls, "Clear session", self._clear_session, "danger", small=True).pack(side="right")
         Btn(controls, "Recitation picker", self._open_recitation_picker, "primary", small=True).pack(side="right", padx=8)
+        Btn(controls, "Mark leftovers late", self._mark_leftovers_late, "secondary", small=True).pack(side="right", padx=(8, 0))
         Btn(controls, "Mark all present", self._mark_all_present, "secondary", small=True).pack(side="right", padx=8)
 
+        tk.Frame(bar.body, bg=C["border"], height=1).pack(fill="x", pady=(12, 10))
+
         stats = tk.Frame(bar.body, bg=C["surface"])
-        stats.pack(fill="x", pady=(12, 0))
-        self.att_info = label(stats, "", 10, True)
-        self.att_info.pack(fill="x", anchor="w")
-        stats.bind("<Configure>", lambda e: self.att_info.configure(wraplength=max(300, e.width - 20)))
+        stats.pack(fill="x")
+        info_row = tk.Frame(stats, bg=C["surface"])
+        info_row.pack(fill="x", pady=(0, 10))
+        date_box = tk.Frame(info_row, bg=C["surface"])
+        date_box.pack(side="left")
+        self.att_date_lbl = label(date_box, "", 11, True)
+        self.att_date_lbl.pack(side="left")
+        self.att_today_pill = Pill(date_box, "Today", "ok", width=7)
+        self.att_sched_lbl = label(info_row, "", 9, fg=C["muted"], anchor="e")
+        self.att_sched_lbl.pack(side="right")
+
         summary = tk.Frame(stats, bg=C["surface"])
-        summary.pack(fill="x", pady=(8, 0))
+        summary.pack(fill="x")
+
+        search_wrap = tk.Frame(summary, bg=C["surface"])
+        search_wrap.pack(side="left")
+        label(search_wrap, "Search", 9, True, fg=C["muted"]).pack(side="left", padx=(0, 6))
+        self.att_search_var = tk.StringVar()
+        self.att_search_var.trace_add("write", lambda *_a: self._build_att_rows())
+        ttk.Entry(search_wrap, textvariable=self.att_search_var, width=26).pack(side="left")
+        Btn(search_wrap, "×", lambda: self.att_search_var.set(""), "ghost", small=True).pack(side="left", padx=(4, 0))
+
         self.pill_blank = Pill(summary, width=9)
         self.pill_absent = Pill(summary, width=9)
         self.pill_late = Pill(summary, width=9)
@@ -378,26 +619,49 @@ class AttendanceApp(tk.Tk):
         head = tk.Frame(roster.body, bg=C["field"])
         head.pack(fill="x")
         self._att_columns(head)
+        label(head, "#", 8, True, fg=C["muted"], anchor="center").grid(row=0, column=0, sticky="ew", padx=6, pady=9)
+        self.att_name_headings = {}
+        for idx, key in enumerate(self._attendance_name_order):
+            col = 1 if idx == 0 else 3
+            title = "First name" if key == "first_name" else "Last name"
+            heading = label(head, self._sort_heading(key, title), 8, True, fg=C["muted"], anchor="w")
+            heading.grid(row=0, column=col, sticky="nsew")
+            self._bind_attendance_name_heading(heading, key)
+            self.att_name_headings[key] = heading
+        swap_btn = tk.Label(
+            head, text="⇄", bg=C["field"], fg=C["muted"],
+            font=font(10, True), cursor="hand2", anchor="center", padx=4,
+        )
+        swap_btn.grid(row=0, column=2, sticky="ns")
+        swap_btn.bind("<Enter>", lambda _e: (
+            swap_btn.configure(bg=C["primary_soft"], fg=C["primary"]),
+            self.status.set("Click ⇄ to swap Last name and First name columns"),
+        ))
+        swap_btn.bind("<Leave>", lambda _e: swap_btn.configure(bg=C["field"], fg=C["muted"]))
+        swap_btn.bind("<Button-1>", lambda _e: self._swap_attendance_name_order())
         for col, (txt, anchor) in enumerate(
-            [("#", "center"), ("STUDENT", "w"), ("MARK", "w"), ("SEM %", "e"), ("PROGRESS", "w"), ("STATUS", "w")]
+            [("MARK", "w"), ("SEM %", "e"), ("PROGRESS", "w"), ("STATUS", "w")], start=4
         ):
             label(head, txt, 8, True, fg=C["muted"], anchor=anchor).grid(
-                row=0, column=col, sticky="ew", padx=(10 if col == 3 else 6, 6), pady=9)
+                row=0, column=col, sticky="ew", padx=(10 if col == 5 else 6, 6), pady=9)
         self.att_scroll = ScrollFrame(roster.body)
         self.att_scroll.pack(fill="both", expand=True)
 
     @staticmethod
     def _att_columns(frame):
         frame.columnconfigure(0, minsize=56)
-        frame.columnconfigure(1, weight=1)
-        frame.columnconfigure(2, minsize=250)
-        frame.columnconfigure(3, minsize=70)
-        frame.columnconfigure(4, minsize=125)
-        frame.columnconfigure(5, minsize=125)
+        frame.columnconfigure(1, weight=1, minsize=95)
+        frame.columnconfigure(2, minsize=30)
+        frame.columnconfigure(3, weight=1, minsize=95)
+        frame.columnconfigure(4, minsize=250)
+        frame.columnconfigure(5, minsize=70)
+        frame.columnconfigure(6, minsize=125)
+        frame.columnconfigure(7, minsize=125)
 
     def _refresh_attendance(self):
         prefer, self._prefer_open = self._prefer_open, False
         self._populate_sessions(prefer_open=prefer)
+        self._render_att_name_headings()
         self._build_att_rows()
 
     def _session_labels(self, sub: Subject) -> List[str]:
@@ -422,17 +686,37 @@ class AttendanceApp(tk.Tk):
 
     def _populate_sessions(self, prefer_open: bool = False):
         sub = self._current_subject()
+        prev_idx = self.session_combo.current()
         self.session_combo["values"] = []
         self.session_var.set("")
         if not sub:
             return
-        if not sub.sessions:
-            self.project.generate_sessions_for(sub, force=True)
+        today = datetime.now().date()
+        custom_dates = getattr(self, "_custom_session_dates", set())
+        day_map = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4, "Sat": 5, "Sun": 6}
+        wanted = {day_map[d] for d in sub.meeting_days if d in day_map}
+        sub.sessions = [
+            s for s in sub.sessions
+            if s.held or any(v is not None for v in s.marks.values()) or s.date == today or s.date in custom_dates
+            or (s.date < today and s.date.weekday() in wanted and not self.project.is_no_class(s.date))
+        ]
+        # Backfill any missed past scheduled dates between classes_start and today
+        existing_dates = {s.date for s in sub.sessions}
+        cur = self.project.settings.classes_start
+        while cur < today:
+            if cur not in existing_dates and cur.weekday() in wanted and not self.project.is_no_class(cur):
+                self.project.ensure_session_for_date(sub, cur)
+            cur += timedelta(days=1)
+        if prefer_open and not self.project.is_no_class(today):
+            self.project.ensure_session_for_date(sub, today)
         labels = self._session_labels(sub)
         self.session_combo["values"] = labels
         if not labels:
             return
-        pick = self._default_session_idx(sub) if prefer_open else 0
+        if prefer_open or prev_idx < 0:
+            pick = self._default_session_idx(sub)
+        else:
+            pick = min(prev_idx, len(labels) - 1)
         self.session_combo.current(pick)
         self._sync_session_term()
 
@@ -440,6 +724,9 @@ class AttendanceApp(tk.Tk):
         terms = [term.name for term in self.project.settings.terms]
         self.session_term_combo["values"] = terms
         sess = self._current_session()
+        if sess and not sess.term_name and terms:
+            active = self.project.settings.active_term
+            sess.term_name = active if active in terms else terms[0]
         if sess and sess.term_name in terms:
             self.session_term_combo.current(terms.index(sess.term_name))
         else:
@@ -454,24 +741,52 @@ class AttendanceApp(tk.Tk):
         if not sess:
             return
         sess.term_name = self.session_term_combo.get()
+        self.project.settings.active_term = sess.term_name
         self._paint_att()
         self._refresh_overview()
         self._persist()
 
     def _jump_to_today(self):
         sub = self._current_subject()
-        if not sub or not sub.sessions:
+        if not sub:
             return
-        idx = self._default_session_idx(sub)
+        today = datetime.now().date()
+        had_today = any(s.date == today for s in sub.sessions)
+        idx, sess = self.project.ensure_session_for_date(sub, today)
+        self.session_combo["values"] = self._session_labels(sub)
         self.session_combo.current(idx)
         self._sync_session_term()
         self._paint_att()
-        sess = sub.sessions[idx]
-        today = datetime.now().date()
-        if sess.date == today:
-            self.status.set(f"Jumped to today's session ({sess.date.isoformat()}).")
+        if not had_today:
+            self._persist()
+            self.status.set(f"Added and jumped to today's session ({sess.date.isoformat()}).")
         else:
-            self.status.set(f"No meeting scheduled today; jumped to nearest session ({sess.date.isoformat()}).")
+            self.status.set(f"Jumped to today's session ({sess.date.isoformat()}).")
+
+    def _add_custom_session_date(self):
+        sub = self._current_subject()
+        if not sub:
+            return
+        res = ask_form(
+            self,
+            "Add session date",
+            [dict(key="date", label="Session date", kind="date", required=True, value=datetime.now().date())],
+            subtitle="Pick any date to record attendance.",
+            submit="Open date",
+        )
+        if not res:
+            return
+        target_date = res["date"]
+        if not hasattr(self, "_custom_session_dates"):
+            self._custom_session_dates = set()
+        self._custom_session_dates.add(target_date)
+        idx, sess = self.project.ensure_session_for_date(sub, target_date)
+        self.session_combo["values"] = self._session_labels(sub)
+        self.session_combo.current(idx)
+        self._sync_session_term()
+        self._paint_att()
+        self._persist()
+        self.status.set(f"Opened session for {sess.date.isoformat()}.")
 
     def _current_session(self):
         sub = self._current_subject()
@@ -505,14 +820,37 @@ class AttendanceApp(tk.Tk):
                         lambda: self.show_page("classlist"))
             self._paint_att()
             return
-        for i, st in enumerate(sub.students):
+        query = self.att_search_var.get().strip().lower() if hasattr(self, "att_search_var") else ""
+        matched_indices = []
+        for i in self._student_indices(sub):
+            st = sub.students[i]
+            first, last = self._student_name_parts(st)
+            if query and (
+                query not in first.lower()
+                and query not in last.lower()
+                and query not in st.name.lower()
+                and not (st.id and query in st.id.lower())
+            ):
+                continue
+            matched_indices.append(i)
+        if not matched_indices:
+            self._empty(inner, "No students match your search.", "Clear search",
+                        lambda: self.att_search_var.set(""))
+            self._paint_att()
+            return
+        for display_i, i in enumerate(matched_indices):
+            st = sub.students[i]
             row = tk.Frame(inner, bg=C["surface"])
             row.pack(fill="x")
             self._att_columns(row)
-            label(row, str(i + 1), 10, fg=C["muted"], anchor="center").grid(row=0, column=0, sticky="ew", pady=9)
-            label(row, st.name, 11).grid(row=0, column=1, sticky="w", padx=6)
+            label(row, str(display_i + 1), 10, fg=C["muted"], anchor="center").grid(row=0, column=0, sticky="ew", pady=9)
+            first, last = self._student_name_parts(st)
+            name_parts = {"first_name": first, "last_name": last}
+            for idx, key in enumerate(self._attendance_name_order):
+                col = 1 if idx == 0 else 3
+                label(row, name_parts[key], 11).grid(row=0, column=col, sticky="w", padx=6)
             seg = tk.Frame(row, bg=C["surface"])
-            seg.grid(row=0, column=2, sticky="w", padx=6)
+            seg.grid(row=0, column=4, sticky="w", padx=6)
             tp = Toggle(seg, "Present", lambda i=i: self._toggle(i, 1), "ok", width=7)
             tl = Toggle(seg, "Late", lambda i=i: self._toggle(i, 0.5), "mid", width=6)
             ta = Toggle(seg, "Absent", lambda i=i: self._toggle(i, 0), "risk", width=7)
@@ -520,28 +858,32 @@ class AttendanceApp(tk.Tk):
             tl.pack(side="left", padx=(5, 0))
             ta.pack(side="left", padx=(5, 0))
             pct = label(row, "—", 10, True, anchor="e")
-            pct.grid(row=0, column=3, sticky="e", padx=(10, 6))
+            pct.grid(row=0, column=5, sticky="e", padx=(10, 6))
             meter = Meter(row, width=100)
-            meter.grid(row=0, column=4, sticky="w", padx=6)
+            meter.grid(row=0, column=6, sticky="w", padx=6)
             pill = Pill(row)
-            pill.grid(row=0, column=5, sticky="w", padx=6)
+            pill.grid(row=0, column=7, sticky="w", padx=6)
             tk.Frame(inner, bg=C["border"], height=1).pack(fill="x")
-            self._att_rows.append(dict(tp=tp, tl=tl, ta=ta, pct=pct, meter=meter, pill=pill))
+            self._att_rows.append(dict(student_idx=i, tp=tp, tl=tl, ta=ta, pct=pct, meter=meter, pill=pill))
         self._paint_att()
 
     def _paint_att(self):
         sub, sess = self._current_subject(), self._current_session()
         self._sync_session_term()
         present = late = absent = blank = 0
-        for i, r in enumerate(self._att_rows):
+        if sub:
+            for i in range(len(sub.students)):
+                mark = sess.marks.get(i) if sess else None
+                present += mark == 1
+                late += mark == 0.5
+                absent += mark == 0
+                blank += mark is None
+        for r in self._att_rows:
+            i = r["student_idx"]
             mark = sess.marks.get(i) if sess else None
             r["tp"].set_active(mark == 1)
             r["tl"].set_active(mark == 0.5)
             r["ta"].set_active(mark == 0)
-            present += mark == 1
-            late += mark == 0.5
-            absent += mark == 0
-            blank += mark is None
             stats = self.project.student_term_stats(sub, i)
             pct = stats["semester_pct"]
             tone = self._tone(stats["status"]) if pct is not None else "none"
@@ -549,14 +891,19 @@ class AttendanceApp(tk.Tk):
             r["meter"].set(pct or 0, tone)
             r["pill"].set(stats["status"] or "No data", tone)
         if sess:
-            parts = [sess.date.strftime("%A, %b %d %Y")]
+            self.att_date_lbl.configure(text=sess.date.strftime("%A, %b %d, %Y"))
             if sess.date == datetime.now().date():
-                parts[0] += " (Today)"
-            if sub and sub.time_schedule:
-                parts.append(sub.time_schedule)
-            self.att_info.configure(text="   ·   ".join(parts))
+                if not self.att_today_pill.winfo_manager():
+                    self.att_today_pill.pack(side="left", padx=(8, 0))
+            elif self.att_today_pill.winfo_manager():
+                self.att_today_pill.pack_forget()
+            sched = sub.time_schedule if (sub and sub.time_schedule) else ""
+            self.att_sched_lbl.configure(text=f"Schedule: {sched}" if sched else "")
         else:
-            self.att_info.configure(text="No session selected")
+            self.att_date_lbl.configure(text="No session selected")
+            if self.att_today_pill.winfo_manager():
+                self.att_today_pill.pack_forget()
+            self.att_sched_lbl.configure(text="")
         self.pill_present.set(f"{present} present", "ok" if present else "none")
         self.pill_late.set(f"{late} late", "mid" if late else "none")
         self.pill_absent.set(f"{absent} absent", "risk" if absent else "none")
@@ -711,6 +1058,19 @@ class AttendanceApp(tk.Tk):
         sess.held = bool(sub.students)
         self._after_mark_change()
 
+    def _mark_leftovers_late(self):
+        sub, sess = self._current_subject(), self._current_session()
+        if not sub or not sess:
+            return
+        changed = 0
+        for i in range(len(sub.students)):
+            if sess.marks.get(i) is None:
+                sess.marks[i] = 0.5
+                changed += 1
+        sess.held = any(v is not None for v in sess.marks.values())
+        self._after_mark_change()
+        self.status.set(f"Marked {changed} unmarked student(s) as Late." if changed else "No unmarked students left in this session.")
+
     def _clear_session(self):
         sess = self._current_session()
         if sess and messagebox.askyesno("Clear session", "Clear all marks for this session?"):
@@ -795,14 +1155,17 @@ class AttendanceApp(tk.Tk):
             m.set(v or 0, self._tone(s.status_for(v)) if v is not None else "none")
 
         # students table
-        cols = ["#", "Student"] + [t.name for t in s.terms] + ["Semester %", "Grade", "Status"]
-        widths = [44, 200] + [90] * len(s.terms) + [100, 80, 120]
+        cols = ["#", "Last name", "First name"] + [t.name for t in s.terms] + ["Semester %", "Grade", "Status"]
+        widths = [44, 130, 130] + [90] * len(s.terms) + [100, 80, 120]
         label(self.ov_students_host, f"  {sub.name}", 11, True).pack(fill="x", pady=(14, 8))
         tree = self._tree(self.ov_students_host, cols, widths)
+        self._bind_student_table(tree, "overview")
         tree.tag_configure("risk", background=TONES["risk"][0], foreground=TONES["risk"][1])
-        for i, st in enumerate(sub.students):
+        for display_i, i in enumerate(self._student_indices(sub)):
+            st = sub.students[i]
+            first, last = self._student_name_parts(st)
             stats = self.project.student_term_stats(sub, i)
-            row = [i + 1, st.name]
+            row = [display_i + 1, last, first]
             for t in s.terms:
                 row.append(fmt(stats["terms"][t.name]["pct"]))
             row.append(fmt(stats["semester_pct"]))
@@ -853,7 +1216,8 @@ class AttendanceApp(tk.Tk):
         self.stud_sub = self._section_head(
             right.body, "Students", " ",
             lambda r: Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"))
-        self.stud_tree = self._tree(right.body, ("#", "Name", "ID / Number", "Added"), (44, 210, 110, 90))
+        self.stud_tree = self._tree(right.body, ("#", "ID / Number", "Last name", "First name", "Added"), (44, 105, 130, 130, 90))
+        self._bind_student_table(self.stud_tree, "classlist")
         self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student())
         bar = tk.Frame(right.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
@@ -958,9 +1322,11 @@ class AttendanceApp(tk.Tk):
             self.stud_sub.configure(text=sub.name if sub else "Add a subject first")
         if not sub:
             return
-        for i, st in enumerate(sub.students):
+        for display_i, i in enumerate(self._student_indices(sub)):
+            st = sub.students[i]
+            first, last = self._student_name_parts(st)
             added = st.added_on.isoformat() if st.added_on else "—"
-            self.stud_tree.insert("", tk.END, values=(i + 1, st.name, st.id or "", added))
+            self.stud_tree.insert("", tk.END, iid=str(i), values=(display_i + 1, st.id or "", last, first, added))
 
     def _after_roster_change(self):
         self._refresh_subject_tree_counts()
@@ -1099,12 +1465,13 @@ class AttendanceApp(tk.Tk):
 
     # ---- student dialogs
     def _student_form(self, st: Optional[Student] = None):
+        first, last = self._student_name_parts(st) if st else ("", "")
         return ask_form(
             self,
             "Edit student" if st else "Add student",
             [
-                dict(key="first", label="First name", required=True, value=(st.first_name or st.name.split(maxsplit=1)[0]) if st else "", group="a", width=22),
-                dict(key="last", label="Last name", required=True, value=(st.last_name or (st.name.split(maxsplit=1)[1] if len(st.name.split(maxsplit=1)) > 1 else "")) if st else "", group="a", width=22),
+                dict(key="first", label="First name", required=True, value=first, group="a", width=22),
+                dict(key="last", label="Last name", required=True, value=last, group="a", width=22),
                 dict(key="id", label="ID / number", value=(st.id or "") if st else "", group="a", hint="Optional"),
             ],
             submit="Save changes" if st else "Add student",
@@ -1112,7 +1479,7 @@ class AttendanceApp(tk.Tk):
 
     def _selected_student_idx(self) -> Optional[int]:
         sel = self.stud_tree.selection()
-        return self.stud_tree.index(sel[0]) if sel else None
+        return int(sel[0]) if sel else None
 
     def _add_student(self):
         sub = self._current_subject()
@@ -1121,8 +1488,10 @@ class AttendanceApp(tk.Tk):
             return
         res = self._student_form()
         if res:
-            full_name = f"{res['first'].strip()} {res['last'].strip()}".strip()
-            sub.students.append(Student(name=full_name, first_name=res["first"].strip(), last_name=res["last"].strip(), id=res["id"] or None, added_on=datetime.now().date()))
+            first = capitalize_name(res["first"])
+            last = capitalize_name(res["last"])
+            full_name = f"{first} {last}".strip()
+            sub.students.append(Student(name=full_name, first_name=first, last_name=last, id=res["id"] or None, added_on=datetime.now().date()))
             self._after_roster_change()
             self.status.set(f"Added {full_name}.")
 
@@ -1136,14 +1505,17 @@ class AttendanceApp(tk.Tk):
             "Paste student names",
             [dict(key="names", label="Names (one per line)", kind="multiline", required=True,
                   height=8, width=48,
-                  hint="Paste a column of names from Excel. Each nonblank line becomes an editable student." )],
+                  hint="Paste a column of names from Excel (First Last or Last, First). Each nonblank line becomes an editable student." )],
             subtitle="One student will be created for each nonblank line.",
             submit="Add students",
         )
         if not res:
             return
         today = datetime.now().date()
-        sub.students.extend(Student(name=name, added_on=today) for name in res["names"])
+        for raw_name in res["names"]:
+            first, last = parse_student_name(raw_name)
+            full_name = f"{first} {last}".strip()
+            sub.students.append(Student(name=full_name, first_name=first, last_name=last, added_on=today))
         self._after_roster_change()
         self.status.set(f"Added {len(res['names'])} students to {sub.name}.")
 
@@ -1154,8 +1526,10 @@ class AttendanceApp(tk.Tk):
         st = sub.students[idx]
         res = self._student_form(st)
         if res:
-            st.first_name, st.last_name = res["first"].strip(), res["last"].strip()
-            st.name, st.id = f"{st.first_name} {st.last_name}".strip(), res["id"] or None
+            st.first_name = capitalize_name(res["first"])
+            st.last_name = capitalize_name(res["last"])
+            st.name = f"{st.first_name} {st.last_name}".strip()
+            st.id = res["id"] or None
             self._after_roster_change()
 
     def _remove_student(self):
@@ -1190,7 +1564,9 @@ class AttendanceApp(tk.Tk):
         with open(path, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
-                    sub.students.append(Student(name=line.strip(), added_on=today))
+                    first, last = parse_student_name(line.strip())
+                    full_name = f"{first} {last}".strip()
+                    sub.students.append(Student(name=full_name, first_name=first, last_name=last, added_on=today))
                     added += 1
         self._after_roster_change()
         self.status.set(f"Imported {added} students into {sub.name}.")
@@ -1375,8 +1751,9 @@ class AttendanceApp(tk.Tk):
 
         self.seat_roster_panel = tk.Frame(self.seat_side_host, bg=C["surface"])
         self.seat_roster_tree = self._tree(
-            self.seat_roster_panel, ("Student", "Seat", "Lock"), (155, 68, 50), name_col=0
+            self.seat_roster_panel, ("Last name", "First name", "Seat", "Lock"), (95, 95, 65, 50), name_col=0
         )
+        self._bind_student_table(self.seat_roster_tree, "seating")
         self.seat_roster_tree.tag_configure("unseated", background=TONES["mid"][0], foreground=TONES["mid"][1])
         self.seat_roster_tree.tag_configure("pinned", foreground=C["primary"])
         self.seat_roster_tree.bind("<<TreeviewSelect>>", self._on_roster_tracker_select)
@@ -1396,6 +1773,7 @@ class AttendanceApp(tk.Tk):
         Btn(l_actions, "Clear log", self._clear_seating_log, "ghost", small=True).pack(side="right")
 
         self._seat_combos: List[List[Optional[ttk.Combobox]]] = []
+        self._seat_student_choices: List[List[List[int]]] = []
         self._seat_frames: List[List[Optional[tk.Frame]]] = []
         self._paint_swap_button()
         self._set_seat_side_tab("roster")
@@ -1446,7 +1824,7 @@ class AttendanceApp(tk.Tk):
         host = self.seat_scroll.inner
         for w in host.winfo_children():
             w.destroy()
-        self._seat_combos, self._seat_frames = [], []
+        self._seat_combos, self._seat_frames, self._seat_student_choices = [], [], []
         sub = self._current_subject()
         if not sub:
             self._empty(host, "Add a subject to set up a seating plan.")
@@ -1454,9 +1832,11 @@ class AttendanceApp(tk.Tk):
             return
         sub.ensure_seating()
         query = self.seat_search_var.get().strip().lower()
-        names = ["— empty —"] + [st.name for st in sub.students]
+        student_choices = self._student_indices(sub)
+        names = ["— empty —"] + [sub.students[i].name for i in student_choices]
 
         self._seat_combos = [[None] * len(row) for row in sub.seating]
+        self._seat_student_choices = [ [list(student_choices) for _ in row] for row in sub.seating ]
         self._seat_frames = [[None] * len(row) for row in sub.seating]
 
         row_order = list(reversed(range(sub.seating_rows))) if self._seat_flipped else list(range(sub.seating_rows))
@@ -1578,7 +1958,7 @@ class AttendanceApp(tk.Tk):
         pin_lbl.bind("<Button-1>", lambda _e, rr=r, cc=c: self._toggle_pin_seat(rr, cc))
 
         cb = ttk.Combobox(f, values=names, state="readonly", width=13)
-        cb.current(student_idx + 1)
+        cb.current(1 + self._seat_student_choices[r][c].index(student_idx))
         cb.pack(padx=8, pady=(2, 8), fill="x")
         cb.bind("<<ComboboxSelected>>", lambda _e, rr=r, cc=c: self._on_seat_change(rr, cc))
         self._seat_combos[r][c] = cb
@@ -1638,7 +2018,8 @@ class AttendanceApp(tk.Tk):
                 if val is not None:
                     seat_map[val] = (r, c)
 
-        for i, st in enumerate(sub.students):
+        for i in self._student_indices(sub):
+            st = sub.students[i]
             if query and query not in st.name.lower() and not (st.id and query in st.id.lower()):
                 continue
             pos = seat_map.get(i)
@@ -1650,7 +2031,8 @@ class AttendanceApp(tk.Tk):
                 tags = ("unseated",)
             elif locked:
                 tags = ("pinned",)
-            self.seat_roster_tree.insert("", tk.END, iid=str(i), values=(st.name, seat_txt, lock_txt), tags=tags)
+            first, last = self._student_name_parts(st)
+            self.seat_roster_tree.insert("", tk.END, iid=str(i), values=(last, first, seat_txt, lock_txt), tags=tags)
 
         for entry in sub.seating_history:
             self.seat_log_tree.insert("", tk.END, values=(entry.get("ts", ""), entry.get("event", "")))
@@ -1800,7 +2182,8 @@ class AttendanceApp(tk.Tk):
         if cb is None:
             return
         pick = cb.current() - 1
-        value = pick if pick >= 0 else None
+        choices = self._seat_student_choices[row][col]
+        value = choices[pick] if 0 <= pick < len(choices) else None
         old = sub.seating[row][col]
         if value == old:
             return
@@ -2163,7 +2546,7 @@ class AttendanceApp(tk.Tk):
             var.set(val)
         self.terms_tree.delete(*self.terms_tree.get_children())
         for t in s.terms:
-            self._insert_term_row(t.name, t.ends_on.isoformat())
+            self._insert_term_row(t.name, t.ends_on.isoformat() if t.ends_on else "—")
         self.side_info.configure(text=f"{s.program}\n{s.semester}\n{s.instructor}")
 
     def _insert_term_row(self, name, ends, iid=None):
@@ -2190,7 +2573,7 @@ class AttendanceApp(tk.Tk):
             self, "Edit term" if editing_iid else "Add term",
             [
                 dict(key="name", label="Term name", required=True, value=name, group="t", hint="e.g. PRELIM"),
-                dict(key="ends", label="Ends on", kind="date", required=True, group="t", value=ends or None),
+                dict(key="ends", label="Ends on (optional)", kind="optional_date", group="t", value=None if ends in ("", "—") else ends),
             ],
             validate=check, submit="Save changes" if editing_iid else "Add term",
         )
@@ -2198,7 +2581,7 @@ class AttendanceApp(tk.Tk):
     def _add_term(self):
         res = self._term_form()
         if res:
-            self._insert_term_row(res["name"], res["ends"].isoformat())
+            self._insert_term_row(res["name"], res["ends"].isoformat() if res["ends"] else "—")
 
     def _edit_term(self):
         sel = self.terms_tree.selection()
@@ -2207,7 +2590,7 @@ class AttendanceApp(tk.Tk):
         _n, name, ends = self.terms_tree.item(sel[0], "values")
         res = self._term_form(name, ends, editing_iid=sel[0])
         if res:
-            self.terms_tree.item(sel[0], values=(_n, res["name"], res["ends"].isoformat()))
+            self.terms_tree.item(sel[0], values=(_n, res["name"], res["ends"].isoformat() if res["ends"] else "—"))
 
     def _remove_term(self):
         sel = self.terms_tree.selection()
@@ -2218,11 +2601,12 @@ class AttendanceApp(tk.Tk):
     def _apply_settings(self):
         try:
             s = self.project.settings
-            terms = [
-                Term(self.terms_tree.item(i, "values")[1],
-                     datetime.strptime(self.terms_tree.item(i, "values")[2], "%Y-%m-%d").date())
-                for i in self.terms_tree.get_children()
-            ]
+            terms = []
+            for i in self.terms_tree.get_children():
+                tname = self.terms_tree.item(i, "values")[1]
+                tends = str(self.terms_tree.item(i, "values")[2]).strip()
+                ends_date = None if tends in ("", "—", "None") else datetime.strptime(tends, "%Y-%m-%d").date()
+                terms.append(Term(tname, ends_date))
             if not terms:
                 messagebox.showerror("Terms", "At least one term is required.")
                 return
@@ -2238,8 +2622,10 @@ class AttendanceApp(tk.Tk):
             s.auto_select_class_by_time = bool(self.var_auto_class.get())
             theme_changed = bool(self.var_dark_mode.get()) != self._dark_mode
             s.dark_mode = bool(self.var_dark_mode.get())
-            terms.sort(key=lambda t: t.ends_on)
+            terms.sort(key=lambda t: (t.ends_on is None, t.ends_on or datetime.max.date()))
             s.terms = terms
+            if s.active_term not in {t.name for t in terms}:
+                s.active_term = terms[0].name
             self.project.regenerate_all_schedules(force=True)
             if theme_changed:
                 self._dark_mode = s.dark_mode
@@ -2318,6 +2704,32 @@ class AttendanceApp(tk.Tk):
         except Exception as e:
             traceback.print_exc()
             messagebox.showerror("Preview failed", str(e))
+
+    def _import_excel(self):
+        path = filedialog.askopenfilename(
+            title="Import Rollbook Excel (.xlsx)",
+            filetypes=[("Excel workbook", "*.xlsx"), ("All", "*.*")],
+        )
+        if not path:
+            return
+        if self.project.subjects and not messagebox.askyesno(
+            "Import Excel",
+            "Replace the current Rollbook project with the classes, students, and marks from this Excel file?",
+        ):
+            return
+        try:
+            imported = import_from_excel(path)
+            imported.settings.dark_mode = self._dark_mode
+            self.project = imported
+            self.json_path = None
+            self.current_subject_idx = 0
+            self._prefer_open = True
+            self._refresh_all()
+            self._persist()
+            self.status.set(f"Imported {len(imported.subjects)} class(es) from {path}")
+        except Exception as e:
+            traceback.print_exc()
+            messagebox.showerror("Import failed", str(e))
 
     def _export_excel(self):
         path = filedialog.asksaveasfilename(

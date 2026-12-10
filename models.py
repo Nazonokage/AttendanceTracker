@@ -31,17 +31,43 @@ def _date_str(d: Optional[date]) -> str:
     return d.isoformat() if d else ""
 
 
+def capitalize_name(text: str) -> str:
+    """Normalize whitespace and capitalize each word in a name."""
+    words = (text or "").strip().split()
+    out = []
+    for w in words:
+        if "-" in w:
+            out.append("-".join(p[0].upper() + p[1:].lower() if p else "" for p in w.split("-")))
+        else:
+            out.append(w[0].upper() + w[1:].lower())
+    return " ".join(out)
+
+
+def parse_student_name(raw: str) -> tuple[str, str]:
+    """Parse 'Last, First' or 'First Last' into auto-capitalized (first_name, last_name)."""
+    text = (raw or "").strip()
+    if not text:
+        return "", ""
+    if "," in text:
+        last_part, first_part = text.split(",", 1)
+        return capitalize_name(first_part), capitalize_name(last_part)
+    words = text.split()
+    if len(words) == 1:
+        return capitalize_name(words[0]), ""
+    return capitalize_name(" ".join(words[:-1])), capitalize_name(words[-1])
+
+
 @dataclass
 class Term:
     name: str
-    ends_on: date  # inclusive end date
+    ends_on: Optional[date] = None  # optional inclusive end date
 
     def to_dict(self) -> dict:
         return {"name": self.name, "ends_on": _date_str(self.ends_on)}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Term":
-        return cls(name=data["name"], ends_on=_parse_date(data["ends_on"]))
+        return cls(name=data["name"], ends_on=_parse_date(data.get("ends_on")))
 
 
 @dataclass
@@ -78,6 +104,30 @@ class Student:
     first_name: str = ""
     last_name: str = ""
 
+    def __post_init__(self):
+        first = capitalize_name(self.first_name)
+        last = capitalize_name(self.last_name)
+        if not first and not last and self.name:
+            first, last = parse_student_name(self.name)
+        elif not first and self.name:
+            parsed_first, parsed_last = parse_student_name(self.name)
+            first = parsed_first or capitalize_name(self.name)
+            last = last or parsed_last
+        elif not last and self.name:
+            parsed_first, parsed_last = parse_student_name(self.name)
+            if parsed_last and capitalize_name(self.name) != first:
+                last = parsed_last
+        self.first_name = first
+        self.last_name = last
+        full = " ".join(p for p in (first, last) if p).strip()
+        self.name = full or capitalize_name(self.name)
+
+    @property
+    def last_first_name(self) -> str:
+        if self.last_name and self.first_name:
+            return f"{self.last_name}, {self.first_name}"
+        return self.last_name or self.first_name or self.name
+
     def to_dict(self) -> dict:
         return {"name": self.name, "first_name": self.first_name, "last_name": self.last_name, "id": self.id, "added_on": _date_str(self.added_on)}
 
@@ -85,14 +135,12 @@ class Student:
     def from_dict(cls, data: dict) -> "Student":
         name = data.get("name", "")
         first, last = data.get("first_name", ""), data.get("last_name", "")
-        if not first and not last and name:
-            parts = name.split(maxsplit=1)
-            first, last = parts[0], parts[1] if len(parts) > 1 else ""
         return cls(
-            name=" ".join(p for p in (first, last) if p).strip() or name,
+            name=name,
             id=data.get("id"),
             added_on=_parse_date(data.get("added_on")),
-            first_name=first, last_name=last,
+            first_name=first,
+            last_name=last,
         )
 
 
@@ -322,23 +370,28 @@ class Settings:
     max_students: int = 50
     dark_mode: bool = False
     auto_select_class_by_time: bool = True
+    active_term: str = ""
 
     def __post_init__(self):
         if not self.terms:
-            base = self.classes_start or datetime.now().date()
             self.terms = [
-                Term("PRELIM", base + timedelta(days=45)),
-                Term("MIDTERM", base + timedelta(days=90)),
-                Term("PREFINAL", base + timedelta(days=125)),
-                Term("FINAL", base + timedelta(days=160)),
+                Term("PRELIM"),
+                Term("MIDTERM"),
+                Term("PREFINAL"),
+                Term("FINAL"),
             ]
+        if not self.active_term and self.terms:
+            self.active_term = self.terms[0].name
 
     def term_for_date(self, d: date) -> Optional[str]:
-        """Assign session to the first term whose end date is on or after the session date."""
-        for t in sorted(self.terms, key=lambda x: x.ends_on):
+        """Assign session to the first dated term ending on/after d, else active_term."""
+        dated = sorted((t for t in self.terms if t.ends_on is not None), key=lambda x: x.ends_on)
+        for t in dated:
             if d <= t.ends_on:
                 return t.name
-        return self.terms[-1].name if self.terms else None
+        if self.active_term and any(t.name == self.active_term for t in self.terms):
+            return self.active_term
+        return self.terms[0].name if self.terms else None
 
     def status_for(self, pct: Optional[float]) -> str:
         if pct is None:
@@ -366,6 +419,7 @@ class Settings:
             "max_students": self.max_students,
             "dark_mode": self.dark_mode,
             "auto_select_class_by_time": self.auto_select_class_by_time,
+            "active_term": self.active_term,
         }
 
     @classmethod
@@ -386,6 +440,7 @@ class Settings:
             max_students=int(data.get("max_students", 50)),
             dark_mode=bool(data.get("dark_mode", False)),
             auto_select_class_by_time=bool(data.get("auto_select_class_by_time", True)),
+            active_term=data.get("active_term", ""),
         )
         if data.get("terms"):
             s.terms = [Term.from_dict(t) for t in data["terms"]]
@@ -405,45 +460,69 @@ class AttendanceProject:
 
     def generate_sessions_for(self, subject: Subject, force: bool = False) -> None:
         """
-        Build session list from classes_start onward using meeting_days,
-        skipping no-class ranges. Existing marks are preserved by date when possible.
+        Keep past/current scheduled sessions up to today (so missed days can still be marked)
+        plus any held/marked sessions, without pre-generating future dates.
         """
         if subject.sessions and not force:
             return
 
-        # preserve existing marks by date
+        today = datetime.now().date()
         old_marks: Dict[date, Dict[int, Optional[float]]] = {}
         for sess in subject.sessions:
-            old_marks[sess.date] = dict(sess.marks)
+            if sess.held or any(v is not None for v in sess.marks.values()):
+                old_marks[sess.date] = dict(sess.marks)
 
         day_map = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4, "Sat": 5, "Sun": 6}
-        wanted = set()
-        for dname in subject.meeting_days:
-            if dname in day_map:
-                wanted.add(day_map[dname])
+        wanted = {day_map[d] for d in subject.meeting_days if d in day_map}
 
         sessions: List[Session] = []
+        seen_dates = set()
         current = self.settings.classes_start
-        # look ahead enough days to fill max_sessions
-        end_limit = current + timedelta(days=400)
-        while len(sessions) < self.settings.max_sessions and current <= end_limit:
+        while current <= today and len(sessions) < self.settings.max_sessions:
             if current.weekday() in wanted and not self.is_no_class(current):
-                term = self.settings.term_for_date(current) or ""
-                day_name = current.strftime("%a")
                 marks = old_marks.get(current, {})
                 held = any(v is not None for v in marks.values())
                 sessions.append(
                     Session(
                         date=current,
-                        day_name=day_name,
-                        term_name=term,
+                        day_name=current.strftime("%a"),
+                        term_name=self.settings.term_for_date(current) or "",
                         held=held,
                         marks=marks,
                     )
                 )
+                seen_dates.add(current)
             current += timedelta(days=1)
 
+        for d, marks in old_marks.items():
+            if d not in seen_dates:
+                sessions.append(
+                    Session(
+                        date=d,
+                        day_name=d.strftime("%a"),
+                        term_name=self.settings.term_for_date(d) or "",
+                        held=True,
+                        marks=marks,
+                    )
+                )
+        sessions.sort(key=lambda s: s.date)
         subject.sessions = sessions
+
+    def ensure_session_for_date(self, subject: Subject, target_date: date) -> tuple[int, Session]:
+        """Return (index, Session) for target_date, inserting a session chronologically if missing."""
+        for idx, sess in enumerate(subject.sessions):
+            if sess.date == target_date:
+                return idx, sess
+        new_sess = Session(
+            date=target_date,
+            day_name=target_date.strftime("%a"),
+            term_name=self.settings.term_for_date(target_date) or "",
+            held=False,
+            marks={},
+        )
+        subject.sessions.append(new_sess)
+        subject.sessions.sort(key=lambda s: s.date)
+        return subject.sessions.index(new_sess), new_sess
 
     def regenerate_all_schedules(self, force: bool = True) -> None:
         for sub in self.subjects:
@@ -614,12 +693,12 @@ def sample_project() -> AttendanceProject:
     )
     subject.meeting_days = list(dict.fromkeys(subject.meeting_days))
     subject.students = [
-        Student("Sample Student 1", added_on=today),
-        Student("Sample Student 2", added_on=today),
-        Student("Sample Student 3", added_on=today),
-        Student("Sample Student 4", added_on=today),
-        Student("Sample Student 5", added_on=today),
-        Student("Sample Student 6", added_on=today),
+        Student("Jane Doe", added_on=today, first_name="Jane", last_name="Doe", id="2026001"),
+        Student("Darren Watkins", added_on=today, first_name="Darren", last_name="Watkins", id="2026002"),
+        Student("Maria Santos", added_on=today, first_name="Maria", last_name="Santos", id="2026003"),
+        Student("Juan dela Cruz", added_on=today, first_name="Juan", last_name="dela Cruz", id="2026004"),
+        Student("Aisha Reyes", added_on=today, first_name="Aisha", last_name="Reyes", id="2026005"),
+        Student("Pedro Mendoza", added_on=today, first_name="Pedro", last_name="Mendoza", id="2026006"),
     ]
     proj.subjects = [subject]
     proj.generate_sessions_for(subject, force=True)
