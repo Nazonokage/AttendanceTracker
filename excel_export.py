@@ -473,13 +473,18 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     risk_lbl_row = settings_start + 5
     weight_row = settings_start + 8
 
+    sorted_students = sorted(
+        enumerate(subject.students),
+        key=lambda item: (item[1].last_first_name.casefold(), (item[1].id or "").casefold()),
+    )
+
     # Student data rows
-    for i, student in enumerate(subject.students):
-        row = student_header_row + 1 + i
-        stats = project.student_term_stats(subject, i)
+    for row_idx, (orig_idx, student) in enumerate(sorted_students):
+        row = student_header_row + 1 + row_idx
+        stats = project.student_term_stats(subject, orig_idx)
         row_marks_range = f"{sess_start_ltr}{row}:{sess_end_ltr}{row}"
 
-        ws.cell(row, 1, i + 1).border = THIN
+        ws.cell(row, 1, row_idx + 1).border = THIN
         ws.cell(row, 1).alignment = CENTER
 
         id_cell = ws.cell(row, 2, student.id if student.id else "—")
@@ -570,7 +575,7 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         for si in range(total_session_cols):
             col = first_session_col + si
             sess = active_sessions[si] if si < len(active_sessions) else None
-            mark = sess.marks.get(i) if sess else None
+            mark = sess.marks.get(orig_idx) if sess else None
             cell = ws.cell(row, col, mark if mark is not None else "")
             cell.border = THIN
             cell.alignment = CENTER
