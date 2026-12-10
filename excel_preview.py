@@ -69,7 +69,7 @@ class ExcelPreviewDialog(tk.Toplevel):
 
         self._project = project
         self._on_export = on_export
-        self._wb = build_workbook(project)
+        self._wb = build_workbook(project, use_formulas=False)
         self._tab_buttons: Dict[str, tk.Label] = {}
         self._current_sheet: str = self._wb.sheetnames[0] if self._wb.sheetnames else ""
         self._cell_rects: List[Tuple[int, int, int, int, int, int, str, str]] = []
@@ -165,7 +165,7 @@ class ExcelPreviewDialog(tk.Toplevel):
             self._tab_buttons[name] = lbl
 
     def refresh_workbook(self):
-        self._wb = build_workbook(self._project)
+        self._wb = build_workbook(self._project, use_formulas=False)
         self._rebuild_tabs()
         if self._current_sheet not in self._wb.sheetnames:
             self._current_sheet = self._wb.sheetnames[0] if self._wb.sheetnames else ""

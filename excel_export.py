@@ -320,7 +320,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
     ws.column_dimensions["E"].width = 20
 
 
-def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subject, index: int):
+def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subject, index: int, use_formulas: bool = True):
     s = project.settings
     # keep tab name short
     tab_name = subject.name[:28] if subject.name else f"Subject {index + 1}"
@@ -404,8 +404,16 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         if sess.held or any(v is not None for v in sess.marks.values())
     ]
     total_session_cols = max(len(active_sessions), s.max_sessions)
+    first_student_row = 11
+    last_student_row = 10 + len(subject.students)
+    sess_start_ltr = get_column_letter(first_session_col)
+    sess_end_ltr = get_column_letter(first_session_col + total_session_cols - 1)
+    sess_term_range = f"${sess_start_ltr}$6:${sess_end_ltr}$6"
+    sess_held_range = f"${sess_start_ltr}$9:${sess_end_ltr}$9"
+
     for si in range(total_session_cols):
         col = meta_start_col + si
+        col_ltr = get_column_letter(col)
         sess = active_sessions[si] if si < len(active_sessions) else None
         has_activity = sess is not None
         # term
@@ -424,7 +432,10 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         ws.cell(8, col).alignment = CENTER
         ws.cell(8, col).border = THIN
         # held indicator
-        held_val = 1 if has_activity else 0
+        if use_formulas and subject.students:
+            held_val = f"=IF(COUNT({col_ltr}{first_student_row}:{col_ltr}{last_student_row})>0,1,0)"
+        else:
+            held_val = 1 if has_activity else 0
         ws.cell(9, col, held_val).font = Font(name="Arial", size=8)
         ws.cell(9, col).alignment = CENTER
         ws.cell(9, col).border = THIN
@@ -453,10 +464,20 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         cell.alignment = CENTER
         cell.border = THIN
 
+    # Settings sheet row references for live formulas
+    settings_start = 12 + len(s.terms) + 2
+    exc_row = settings_start + 1
+    sat_row = settings_start + 2
+    exc_lbl_row = settings_start + 3
+    sat_lbl_row = settings_start + 4
+    risk_lbl_row = settings_start + 5
+    weight_row = settings_start + 8
+
     # Student data rows
     for i, student in enumerate(subject.students):
         row = student_header_row + 1 + i
         stats = project.student_term_stats(subject, i)
+        row_marks_range = f"{sess_start_ltr}{row}:{sess_end_ltr}{row}"
 
         ws.cell(row, 1, i + 1).border = THIN
         ws.cell(row, 1).alignment = CENTER
@@ -478,34 +499,63 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         # term %
         for ti, t in enumerate(s.terms):
             col = 4 + ti
+            col_ltr = get_column_letter(col)
             pct = stats["terms"][t.name]["pct"]
-            cell = ws.cell(row, col, pct if pct is not None else "")
+            if use_formulas:
+                val = (
+                    f'=IF(COUNTIFS({sess_term_range},{col_ltr}$10,{sess_held_range},1)=0,"",'
+                    f'SUMIF({sess_term_range},{col_ltr}$10,{row_marks_range})/'
+                    f'COUNTIFS({sess_term_range},{col_ltr}$10,{sess_held_range},1))'
+                )
+            else:
+                val = pct if pct is not None else ""
+            cell = ws.cell(row, col, val)
             cell.border = THIN
             cell.alignment = CENTER
-            if pct is not None:
-                cell.number_format = "0.0%"
+            cell.number_format = "0.0%"
 
         # totals
-        col = 4 + len(s.terms)
-        ws.cell(row, col, stats["total_present"]).border = THIN
-        ws.cell(row, col).alignment = CENTER
-        col += 1
-        ws.cell(row, col, stats["total_held"]).border = THIN
-        ws.cell(row, col).alignment = CENTER
-        col += 1
-        cell = ws.cell(row, col, stats["semester_pct"] if stats["semester_pct"] is not None else "")
+        tp_col = 4 + len(s.terms)
+        tp_ltr = get_column_letter(tp_col)
+        th_col = tp_col + 1
+        th_ltr = get_column_letter(th_col)
+        sem_col = tp_col + 2
+        sem_ltr = get_column_letter(sem_col)
+        grade_col = tp_col + 3
+        status_col = tp_col + 4
+
+        ws.cell(row, tp_col, f"=SUM({row_marks_range})" if use_formulas else stats["total_present"]).border = THIN
+        ws.cell(row, tp_col).alignment = CENTER
+
+        ws.cell(row, th_col, f"=COUNTIF({sess_held_range},1)" if use_formulas else stats["total_held"]).border = THIN
+        ws.cell(row, th_col).alignment = CENTER
+
+        sem_val = f'=IF({th_ltr}{row}=0,"",{tp_ltr}{row}/{th_ltr}{row})' if use_formulas else (
+            stats["semester_pct"] if stats["semester_pct"] is not None else ""
+        )
+        cell = ws.cell(row, sem_col, sem_val)
         cell.border = THIN
         cell.alignment = CENTER
-        if stats["semester_pct"] is not None:
-            cell.number_format = "0.0%"
-        col += 1
-        cell = ws.cell(row, col, stats["attendance_grade"] if stats["attendance_grade"] is not None else "")
+        cell.number_format = "0.0%"
+
+        grade_val = (
+            f'=IF({sem_ltr}{row}="","",ROUND({sem_ltr}{row}*Settings!$B${weight_row},3))'
+            if use_formulas
+            else (stats["attendance_grade"] if stats["attendance_grade"] is not None else "")
+        )
+        cell = ws.cell(row, grade_col, grade_val)
         cell.border = THIN
         cell.alignment = CENTER
-        if stats["attendance_grade"] is not None:
-            cell.number_format = "0.00"
-        col += 1
-        status_cell = ws.cell(row, col, stats["status"])
+        cell.number_format = "0.00"
+
+        status_val = (
+            f'=IF({sem_ltr}{row}="","",'
+            f'IF({sem_ltr}{row}>=Settings!$B${exc_row},Settings!$B${exc_lbl_row},'
+            f'IF({sem_ltr}{row}>=Settings!$B${sat_row},Settings!$B${sat_lbl_row},Settings!$B${risk_lbl_row})))'
+            if use_formulas
+            else stats["status"]
+        )
+        status_cell = ws.cell(row, status_col, status_val)
         status_cell.border = THIN
         status_cell.alignment = CENTER
         # color status
@@ -537,21 +587,45 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     avgs = project.class_term_averages(subject)
     for ti, t in enumerate(s.terms):
         col = 4 + ti
-        pct = avgs.get(t.name)
-        cell = ws.cell(avg_row, col, pct if pct is not None else "")
+        col_ltr = get_column_letter(col)
+        if use_formulas and subject.students:
+            val = f'=IF(COUNT({col_ltr}{first_student_row}:{col_ltr}{last_student_row})=0,"",AVERAGE({col_ltr}{first_student_row}:{col_ltr}{last_student_row}))'
+        else:
+            pct = avgs.get(t.name)
+            val = pct if pct is not None else ""
+        cell = ws.cell(avg_row, col, val)
         cell.font = Font(name="Arial", bold=True)
         cell.border = THIN
         cell.alignment = CENTER
-        if pct is not None:
-            cell.number_format = "0.0%"
+        cell.number_format = "0.0%"
     sem_col = 4 + len(s.terms) + 2  # SEMESTER %
-    pct = avgs.get("SEMESTER")
-    cell = ws.cell(avg_row, sem_col, pct if pct is not None else "")
+    sem_ltr = get_column_letter(sem_col)
+    if use_formulas and subject.students:
+        sem_avg_val = f'=IF(COUNT({sem_ltr}{first_student_row}:{sem_ltr}{last_student_row})=0,"",AVERAGE({sem_ltr}{first_student_row}:{sem_ltr}{last_student_row}))'
+    else:
+        pct = avgs.get("SEMESTER")
+        sem_avg_val = pct if pct is not None else ""
+    cell = ws.cell(avg_row, sem_col, sem_avg_val)
     cell.font = Font(name="Arial", bold=True)
     cell.border = THIN
     cell.alignment = CENTER
-    if pct is not None:
-        cell.number_format = "0.0%"
+    cell.number_format = "0.0%"
+
+    if use_formulas and subject.students:
+        status_col_ltr = get_column_letter(4 + len(s.terms) + 4)
+        status_range = f"{status_col_ltr}{first_student_row}:{status_col_ltr}{last_student_row}"
+        ws.conditional_formatting.add(
+            status_range,
+            CellIsRule(operator="equal", formula=[f"Settings!$B${exc_lbl_row}"], fill=PatternFill("solid", fgColor="C6EFCE")),
+        )
+        ws.conditional_formatting.add(
+            status_range,
+            CellIsRule(operator="equal", formula=[f"Settings!$B${risk_lbl_row}"], fill=PatternFill("solid", fgColor="FFC7CE")),
+        )
+        ws.conditional_formatting.add(
+            status_range,
+            CellIsRule(operator="equal", formula=[f"Settings!$B${sat_lbl_row}"], fill=PatternFill("solid", fgColor="FFEB9C")),
+        )
 
     # Column widths
     ws.column_dimensions["A"].width = 6
@@ -567,7 +641,7 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
     ws.freeze_panes = "D11"
 
 
-def build_workbook(project: AttendanceProject) -> Workbook:
+def build_workbook(project: AttendanceProject, use_formulas: bool = True) -> Workbook:
     """Build and return the full openpyxl Workbook without saving to disk."""
     wb = Workbook()
     default = wb.active
@@ -580,7 +654,7 @@ def build_workbook(project: AttendanceProject) -> Workbook:
     for i, sub in enumerate(project.subjects):
         if not sub.sessions:
             project.generate_sessions_for(sub, force=True)
-        _write_subject_sheet(wb, project, sub, i)
+        _write_subject_sheet(wb, project, sub, i, use_formulas=use_formulas)
 
     # Preferred order: Overview, Settings, No-Class Dates, then subjects
     preferred = ["Overview", "Settings", "No-Class Dates"]
