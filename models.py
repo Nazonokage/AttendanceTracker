@@ -321,6 +321,7 @@ class Settings:
     max_sessions: int = 60
     max_students: int = 50
     dark_mode: bool = False
+    auto_select_class_by_time: bool = True
 
     def __post_init__(self):
         if not self.terms:
@@ -364,6 +365,7 @@ class Settings:
             "max_sessions": self.max_sessions,
             "max_students": self.max_students,
             "dark_mode": self.dark_mode,
+            "auto_select_class_by_time": self.auto_select_class_by_time,
         }
 
     @classmethod
@@ -383,6 +385,7 @@ class Settings:
             max_sessions=int(data.get("max_sessions", 60)),
             max_students=int(data.get("max_students", 50)),
             dark_mode=bool(data.get("dark_mode", False)),
+            auto_select_class_by_time=bool(data.get("auto_select_class_by_time", True)),
         )
         if data.get("terms"):
             s.terms = [Term.from_dict(t) for t in data["terms"]]

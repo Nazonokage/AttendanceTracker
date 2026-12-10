@@ -81,6 +81,10 @@ class AttendanceApp(tk.Tk):
         if not getattr(self, "_has_opened_daily", False):
             self._open_daily_view()
             self._has_opened_daily = True
+        if not getattr(self, "_auto_class_timer_started", False):
+            self._auto_class_timer_started = True
+            self._last_auto_class_idx = object()
+            self.after(1000, self._auto_select_class_by_time)
 
     def _rebuild_for_theme(self):
         """Recreate app widgets using the newly selected saved palette."""
@@ -910,6 +914,43 @@ class AttendanceApp(tk.Tk):
         self._refresh_attendance()
         self._refresh_seating()
         self._refresh_overview()
+
+    def _auto_select_class_by_time(self):
+        if not self.winfo_exists():
+            return
+        if self.project.settings.auto_select_class_by_time:
+            now = datetime.now()
+            day = now.strftime("%a")
+            minute_now = now.hour * 60 + now.minute
+            match = None
+            for idx, sub in enumerate(self.project.subjects):
+                meetings = sub.meeting_schedule or [
+                    {"day": d, "start_time": sub.start_time, "end_time": sub.end_time}
+                    for d in sub.meeting_days
+                ]
+                for meeting in meetings:
+                    if meeting.get("day") != day:
+                        continue
+                    try:
+                        start = datetime.strptime(meeting.get("start_time", ""), "%I:%M %p")
+                        end = datetime.strptime(meeting.get("end_time", ""), "%I:%M %p")
+                    except ValueError:
+                        continue
+                    start_min = start.hour * 60 + start.minute
+                    end_min = end.hour * 60 + end.minute
+                    if start_min <= minute_now < end_min:
+                        match = idx
+                        break
+                if match is not None:
+                    break
+            if match is not None and match != self._last_auto_class_idx:
+                self._last_auto_class_idx = match
+                if match != self.current_subject_idx:
+                    self._set_subject(match)
+                    self.status.set(f"Switched to {self.project.subjects[match].name} for its scheduled class time.")
+            elif match is None:
+                self._last_auto_class_idx = None
+        self.after(30000, self._auto_select_class_by_time)
 
     def _load_students_for_current(self):
         self.stud_tree.delete(*self.stud_tree.get_children())
@@ -2037,6 +2078,7 @@ class AttendanceApp(tk.Tk):
         self.var_exc_lbl, self.var_sat_lbl = tk.StringVar(), tk.StringVar()
         self.var_risk_lbl, self.var_weight = tk.StringVar(), tk.StringVar()
         self.var_dark_mode = tk.BooleanVar(value=self.project.settings.dark_mode)
+        self.var_auto_class = tk.BooleanVar(value=self.project.settings.auto_select_class_by_time)
 
         def field(parent, r, c, text, var, hint="", span=1):
             cell = tk.Frame(parent, bg=C["surface"])
@@ -2064,6 +2106,8 @@ class AttendanceApp(tk.Tk):
         appearance.grid(row=2, column=1, sticky="w", padx=(12, 0), pady=(0, 12))
         ttk.Checkbutton(appearance, text="Use dark appearance", variable=self.var_dark_mode).pack(anchor="w", pady=(12, 0))
         label(appearance, "Saved with this Rollbook project", 8, fg=C["muted"]).pack(anchor="w", padx=(24, 0), pady=(2, 0))
+        ttk.Checkbutton(g, text="Auto-select class during its scheduled time", variable=self.var_auto_class).grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
         grade = Card(leftcol)
         grade.pack(fill="x")
@@ -2192,6 +2236,7 @@ class AttendanceApp(tk.Tk):
             s.satisfactory_label = self.var_sat_lbl.get().strip() or "Satisfactory"
             s.atrisk_label = self.var_risk_lbl.get().strip() or "At Risk"
             s.attendance_weight = float(self.var_weight.get())
+            s.auto_select_class_by_time = bool(self.var_auto_class.get())
             theme_changed = bool(self.var_dark_mode.get()) != self._dark_mode
             s.dark_mode = bool(self.var_dark_mode.get())
             terms.sort(key=lambda t: t.ends_on)
