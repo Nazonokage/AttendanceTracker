@@ -137,6 +137,7 @@ class Session:
 class Subject:
     name: str
     course_code: str = ""
+    short_name: str = ""
     section: str = ""
     year_level: str = ""
     meeting_days: List[str] = field(default_factory=lambda: ["Mon", "Wed"])  # up to 3
@@ -248,6 +249,7 @@ class Subject:
         return {
             "name": self.name,
             "course_code": self.course_code,
+            "short_name": self.short_name,
             "section": self.section,
             "year_level": self.year_level,
             "meeting_days": self.meeting_days,
@@ -275,6 +277,7 @@ class Subject:
         sub = cls(
             name=data["name"],
             course_code=data.get("course_code", ""),
+            short_name=data.get("short_name", ""),
             section=data.get("section", ""),
             year_level=data.get("year_level", ""),
             meeting_days=data.get("meeting_days", ["Mon", "Wed"]),

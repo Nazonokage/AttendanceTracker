@@ -211,7 +211,6 @@ class AttendanceApp(tk.Tk):
         self.subject_combo.pack(side="right", padx=(0, 8))
         self.subject_combo.bind("<<ComboboxSelected>>", lambda _e: self._set_subject(self.subject_combo.current()))
         label(class_bar, "CURRENT CLASS", 9, True, fg=C["primary"]).pack(side="right", padx=(0, 8))
-        Btn(class_bar, "Delete class", self._remove_subject, "danger", small=True).pack(side="right", padx=(0, 12))
 
         self.pages_host = tk.Frame(main, bg=C["bg"])
         self.pages_host.grid(row=2, column=0, sticky="nsew", padx=32)
@@ -842,11 +841,9 @@ class AttendanceApp(tk.Tk):
         self.subj_tree.column("Subject", anchor="w")
         self.subj_tree.bind("<<TreeviewSelect>>", self._on_subject_tree_select)
         self.subj_tree.bind("<Double-1>", lambda _e: self._edit_subject())
-        self.subj_tree.bind("<Delete>", lambda _e: self._remove_subject())
         bar = tk.Frame(left.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
         Btn(bar, "Edit", self._edit_subject).pack(side="left")
-        Btn(bar, "Delete subject", self._remove_subject, "danger").pack(side="left", padx=8)
 
         right = Card(page)
         right.grid(row=0, column=1, sticky="nsew")
@@ -883,6 +880,16 @@ class AttendanceApp(tk.Tk):
             self.subject_combo.current(self.current_subject_idx)
         else:
             self.subject_var.set("")
+        if hasattr(self, "manage_class_var"):
+            current = self._current_subject()
+            self.manage_class_var.set(self._selected_class_label(current))
+
+    @staticmethod
+    def _selected_class_label(sub: Optional[Subject]) -> str:
+        if not sub:
+            return "No class selected"
+        title = f"{sub.course_code} · {sub.name}" if sub.course_code else sub.name
+        return title if len(title) <= 28 else title[:27].rstrip() + "…"
 
     def _on_subject_tree_select(self, _e=None):
         sel = self.subj_tree.selection()
@@ -894,6 +901,8 @@ class AttendanceApp(tk.Tk):
             return
         self.current_subject_idx = idx
         self.subject_combo.current(idx)
+        if hasattr(self, "manage_class_var"):
+            self.manage_class_var.set(self._selected_class_label(self.project.subjects[idx]))
         if self.subj_tree.selection() != (str(idx),):
             self.subj_tree.selection_set(str(idx))
         self._prefer_open = True
@@ -2084,6 +2093,19 @@ class AttendanceApp(tk.Tk):
         Btn(bar, "Edit", self._edit_term).pack(side="left")
         Btn(bar, "Remove", self._remove_term, "danger").pack(side="left", padx=8)
         label(terms.body, "Term changes take effect when you apply settings.", 9, fg=C["muted"]).pack(anchor="w", pady=(12, 0))
+        class_actions = tk.Frame(terms.body, bg=C["surface"])
+        class_actions.pack(fill="x", pady=(14, 0))
+        class_actions.columnconfigure(0, weight=1)
+        class_actions.columnconfigure(1, minsize=158)
+        self.manage_class_var = tk.StringVar(value="No class selected")
+        selected_box = tk.Frame(class_actions, bg=C["primary_soft"], highlightthickness=1,
+                                highlightbackground=C["primary"])
+        selected_box.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        tk.Label(selected_box, text="SELECTED CLASS", font=font(8, True), bg=C["primary_soft"],
+                 fg=C["primary"], anchor="w").pack(anchor="w", padx=10, pady=(5, 0))
+        tk.Label(selected_box, textvariable=self.manage_class_var, font=font(10, True), bg=C["primary_soft"],
+                 fg=C["text"], anchor="w").pack(fill="x", padx=10, pady=(1, 5))
+        Btn(class_actions, "Move class to trash", self._remove_subject, "danger", small=True).grid(row=0, column=1, sticky="e", ipadx=4)
         Btn(rightcol, "Apply settings", self._apply_settings, "primary").pack(anchor="e", pady=(14, 0))
 
     def _load_settings_into_ui(self):
