@@ -115,8 +115,19 @@ class ExcelPreviewDialog(tk.Toplevel):
         tabs_wrap = tk.Frame(self, bg=C["bg"])
         tabs_wrap.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 6))
 
-        self.tabs_bar = tk.Frame(tabs_wrap, bg=C["field"], padx=4, pady=4)
-        self.tabs_bar.pack(fill="x")
+        tabs_nav = tk.Frame(tabs_wrap, bg=C["field"], padx=4, pady=4)
+        tabs_nav.pack(fill="x")
+        Btn(tabs_nav, "◀", lambda: self._scroll_tabs(-1), "ghost", small=True).pack(side="left", padx=(0, 4))
+        self.tabs_canvas = tk.Canvas(tabs_nav, bg=C["field"], height=30, highlightthickness=0, bd=0)
+        self.tabs_canvas.pack(side="left", fill="x", expand=True)
+        Btn(tabs_nav, "▶", lambda: self._scroll_tabs(1), "ghost", small=True).pack(side="right", padx=(4, 0))
+        self.tabs_bar = tk.Frame(self.tabs_canvas, bg=C["field"])
+        self._tabs_win_id = self.tabs_canvas.create_window((0, 0), window=self.tabs_bar, anchor="nw")
+        self.tabs_bar.bind(
+            "<Configure>",
+            lambda _e: self.tabs_canvas.configure(scrollregion=self.tabs_canvas.bbox("all")),
+        )
+        self.tabs_canvas.bind("<MouseWheel>", lambda e: self._scroll_tabs(-1 if e.delta > 0 else 1))
         self._rebuild_tabs()
 
         insp = tk.Frame(tabs_wrap, bg=C["surface"], highlightthickness=1, highlightbackground=C["border"])
@@ -162,7 +173,35 @@ class ExcelPreviewDialog(tk.Toplevel):
             )
             lbl.pack(side="left", padx=(0, 4))
             lbl.bind("<Button-1>", lambda _e, s=name: self.select_sheet(s))
+            lbl.bind("<MouseWheel>", lambda e: self._scroll_tabs(-1 if e.delta > 0 else 1))
             self._tab_buttons[name] = lbl
+        self.tabs_bar.update_idletasks()
+        self.tabs_canvas.configure(scrollregion=self.tabs_canvas.bbox("all"))
+
+    def _scroll_tabs(self, direction: int):
+        self.tabs_canvas.xview_scroll(direction * 3, "units")
+
+    def _ensure_tab_visible(self, name: str):
+        lbl = self._tab_buttons.get(name)
+        if not lbl:
+            return
+        self.tabs_canvas.update_idletasks()
+        bbox = self.tabs_canvas.bbox("all")
+        if not bbox:
+            return
+        total_w = max(1, bbox[2] - bbox[0])
+        view_w = max(1, self.tabs_canvas.winfo_width())
+        if total_w <= view_w:
+            self.tabs_canvas.xview_moveto(0)
+            return
+        x0 = lbl.winfo_x()
+        x1 = x0 + lbl.winfo_width()
+        cur_left = self.tabs_canvas.xview()[0] * total_w
+        cur_right = cur_left + view_w
+        if x0 < cur_left:
+            self.tabs_canvas.xview_moveto(max(0.0, x0 / total_w))
+        elif x1 > cur_right:
+            self.tabs_canvas.xview_moveto(min(1.0, (x1 - view_w) / total_w))
 
     def refresh_workbook(self):
         self._wb = build_workbook(self._project, use_formulas=False)
@@ -186,6 +225,7 @@ class ExcelPreviewDialog(tk.Toplevel):
                 bg="white" if active else C["field"],
                 fg=C["primary"] if active else C["muted"],
             )
+        self._ensure_tab_visible(name)
         self._render_sheet(self._wb[name])
 
     def _render_sheet(self, ws):
