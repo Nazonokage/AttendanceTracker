@@ -1287,16 +1287,20 @@ class AttendanceApp(tk.Tk):
             return
         if self.project.settings.auto_select_class_by_time:
             now = datetime.now()
-            day = now.strftime("%a")
+            today_idx = now.weekday()
+            day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            day = day_names[today_idx]
             minute_now = now.hour * 60 + now.minute
             match = None
+            upcoming = None  # (day_offset, start_min, idx, day_str, start_str)
             for idx, sub in enumerate(self.project.subjects):
                 meetings = sub.meeting_schedule or [
                     {"day": d, "start_time": sub.start_time, "end_time": sub.end_time}
                     for d in sub.meeting_days
                 ]
                 for meeting in meetings:
-                    if meeting.get("day") != day:
+                    mday = meeting.get("day", "")
+                    if mday not in day_names:
                         continue
                     try:
                         start = datetime.strptime(meeting.get("start_time", ""), "%I:%M %p")
@@ -1305,17 +1309,28 @@ class AttendanceApp(tk.Tk):
                         continue
                     start_min = start.hour * 60 + start.minute
                     end_min = end.hour * 60 + end.minute
-                    if start_min <= minute_now < end_min:
+                    if mday == day and start_min <= minute_now < end_min:
                         match = idx
                         break
+                    offset = (day_names.index(mday) - today_idx) % 7
+                    if offset == 0 and start_min <= minute_now:
+                        offset = 7
+                    cand = (offset, start_min, idx, mday, meeting.get("start_time", ""))
+                    if upcoming is None or cand[:2] < upcoming[:2]:
+                        upcoming = cand
                 if match is not None:
                     break
-            if match is not None and match != self._last_auto_class_idx:
-                self._last_auto_class_idx = match
-                if match != self.current_subject_idx:
-                    self._set_subject(match)
-                    self.status.set(f"Switched to {self.project.subjects[match].name} for its scheduled class time.")
-            elif match is None:
+
+            target_idx = match if match is not None else (upcoming[2] if upcoming is not None else None)
+            if target_idx is not None and target_idx != self._last_auto_class_idx:
+                self._last_auto_class_idx = target_idx
+                if target_idx != self.current_subject_idx:
+                    self._set_subject(target_idx)
+                    if match is not None:
+                        self.status.set(f"Switched to {self.project.subjects[target_idx].name} for its scheduled class time.")
+                    else:
+                        self.status.set(f"Selected upcoming class: {self.project.subjects[target_idx].name} ({upcoming[3]} {upcoming[4]}).")
+            elif target_idx is None:
                 self._last_auto_class_idx = None
         self.after(30000, self._auto_select_class_by_time)
 
@@ -1384,6 +1399,12 @@ class AttendanceApp(tk.Tk):
             created_on=datetime.now().date(),
         )
         self.project.generate_sessions_for(sub, force=True)
+        today = datetime.now().date()
+        for delta in range(1, 7):
+            past_day = today - timedelta(days=delta)
+            if past_day.strftime("%a") in sub.meeting_days and not self.project.is_no_class(past_day):
+                self.project.ensure_session_for_date(sub, past_day)
+                break
         self.project.subjects.append(sub)
         self.current_subject_idx = len(self.project.subjects) - 1
         self._prefer_open = True
