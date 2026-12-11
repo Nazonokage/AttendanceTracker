@@ -373,6 +373,7 @@ class Settings:
     dark_mode: bool = False
     auto_select_class_by_time: bool = True
     active_term: str = ""
+    table_columns: Dict[str, List[str]] = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.terms:
@@ -422,6 +423,7 @@ class Settings:
             "dark_mode": self.dark_mode,
             "auto_select_class_by_time": self.auto_select_class_by_time,
             "active_term": self.active_term,
+            "table_columns": {k: list(v) for k, v in self.table_columns.items()},
         }
 
     @classmethod
@@ -443,6 +445,11 @@ class Settings:
             dark_mode=bool(data.get("dark_mode", False)),
             auto_select_class_by_time=bool(data.get("auto_select_class_by_time", True)),
             active_term=data.get("active_term", ""),
+            table_columns={
+                str(k): [str(c) for c in v]
+                for k, v in (data.get("table_columns") or {}).items()
+                if isinstance(v, list)
+            },
         )
         if data.get("terms"):
             s.terms = [Term.from_dict(t) for t in data["terms"]]

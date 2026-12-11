@@ -11,7 +11,7 @@ import sys
 import tkinter as tk
 import traceback
 from datetime import datetime, timedelta
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, font as tkfont
 from typing import Dict, List, Optional, Tuple
 
 from excel_export import export_to_excel, import_from_excel
@@ -93,7 +93,8 @@ class AttendanceApp(tk.Tk):
         if not getattr(self, "_auto_class_timer_started", False):
             self._auto_class_timer_started = True
             self._last_auto_class_idx = object()
-            self.after(1000, self._auto_select_class_by_time)
+            self._apply_auto_class_selection(force=True)
+            self.after(30000, self._auto_select_class_by_time)
 
     def _rebuild_for_theme(self):
         """Recreate app widgets using the newly selected saved palette."""
@@ -220,7 +221,7 @@ class AttendanceApp(tk.Tk):
         class_bar.grid(row=1, column=0, sticky="ew", padx=32, pady=(0, 12))
         self.subject_var = tk.StringVar()
         self.subject_combo = ttk.Combobox(
-            class_bar, textvariable=self.subject_var, state="readonly", width=40, style="ClassPicker.TCombobox"
+            class_bar, textvariable=self.subject_var, state="readonly", width=44, style="ClassPicker.TCombobox"
         )
         self.subject_combo.pack(side="right", padx=(0, 8))
         self.subject_combo.bind("<<ComboboxSelected>>", lambda _e: self._set_subject(self.subject_combo.current()))
@@ -276,7 +277,9 @@ class AttendanceApp(tk.Tk):
         self.page_title.configure(text=meta[1])
         self.page_sub.configure(text=meta[3])
         self._paint_nav()
-        if key == "overview":
+        if key == "attendance":
+            self._apply_auto_class_selection(force=True)
+        elif key == "overview":
             self._refresh_overview()
         elif key == "seating":
             self._refresh_seating()
@@ -306,7 +309,16 @@ class AttendanceApp(tk.Tk):
         self._persist()
         self.destroy()
 
-    def _tree(self, parent, columns, widths, height=None, name_col=1):
+    def _tree(
+        self,
+        parent,
+        columns,
+        widths,
+        height=None,
+        name_col=1,
+        table_key: Optional[str] = None,
+        default_columns: Optional[List[str]] = None,
+    ):
         """Styled Treeview + scrollbar inside `parent`; returns the tree."""
         wrap = tk.Frame(parent, bg=C["surface"])
         wrap.pack(fill="both", expand=True)
@@ -318,10 +330,187 @@ class AttendanceApp(tk.Tk):
         for i, col in enumerate(columns):
             tree.heading(col, text=col, anchor="w" if i in name_cols else "center")
             tree.column(col, width=widths[i], anchor="w" if i in name_cols else "center",
-                        stretch=(i in name_cols), minwidth=85 if i in name_cols else 50)
+                        stretch=(i in name_cols), minwidth=44)
+        tree._table_key = table_key
+        tree._all_columns = list(columns)
+        tree._default_columns = list(default_columns or columns)
+        self._apply_table_column_visibility(tree)
+        self._bind_tree_column_resize(tree)
+        self._bind_tree_column_drag(tree)
         vsb.pack(side="right", fill="y")
         tree.pack(side="left", fill="both", expand=True)
         return tree
+
+    def _visible_table_columns(self, tree: ttk.Treeview) -> List[str]:
+        all_cols = list(getattr(tree, "_all_columns", tree["columns"]))
+        defaults = [c for c in getattr(tree, "_default_columns", all_cols) if c in all_cols] or all_cols
+        key = getattr(tree, "_table_key", None)
+        if not key:
+            return defaults
+        saved = self.project.settings.table_columns.get(key)
+        if not saved:
+            return defaults
+        filtered = [c for c in saved if c in all_cols]
+        return filtered or defaults
+
+    def _apply_table_column_visibility(self, tree: ttk.Treeview):
+        visible = self._visible_table_columns(tree)
+        tree["displaycolumns"] = visible
+
+    def _set_table_column_visible(self, tree: ttk.Treeview, col: str, show: bool):
+        all_cols = list(getattr(tree, "_all_columns", tree["columns"]))
+        current = list(tree["displaycolumns"])
+        if current == ["#all"]:
+            current = list(all_cols)
+        if show:
+            if col not in current:
+                # Insert near its canonical position in all_cols
+                target_pos = all_cols.index(col)
+                inserted = False
+                for idx, existing in enumerate(current):
+                    if existing in all_cols and all_cols.index(existing) > target_pos:
+                        current.insert(idx, col)
+                        inserted = True
+                        break
+                if not inserted:
+                    current.append(col)
+        else:
+            if col in current and len(current) > 1:
+                current.remove(col)
+        tree["displaycolumns"] = current
+        key = getattr(tree, "_table_key", None)
+        if key:
+            self.project.settings.table_columns[key] = list(current)
+            self._persist()
+
+    def _reset_table_columns(self, tree: ttk.Treeview):
+        defaults = list(getattr(tree, "_default_columns", getattr(tree, "_all_columns", tree["columns"])))
+        key = getattr(tree, "_table_key", None)
+        if key and key in self.project.settings.table_columns:
+            del self.project.settings.table_columns[key]
+            self._persist()
+        tree["displaycolumns"] = defaults
+
+    def _open_table_columns_menu(self, tree: ttk.Treeview, x_root: int, y_root: int):
+        all_cols = list(getattr(tree, "_all_columns", tree["columns"]))
+        current = list(tree["displaycolumns"])
+        if current == ["#all"]:
+            current = list(all_cols)
+        menu = tk.Menu(
+            self,
+            tearoff=0,
+            bg=C["surface"],
+            fg=C["text"],
+            activebackground=C["primary_soft"],
+            activeforeground=C["text"],
+            font=font(9),
+        )
+        for col in all_cols:
+            var = tk.BooleanVar(value=(col in current))
+            menu.add_checkbutton(
+                label=col,
+                variable=var,
+                command=lambda c=col, v=var: self._set_table_column_visible(tree, c, v.get()),
+            )
+        menu.add_separator()
+        menu.add_command(label="Restore default", command=lambda: self._reset_table_columns(tree))
+        try:
+            menu.tk_popup(x_root, y_root)
+        finally:
+            menu.grab_release()
+
+    def _reset_table_columns(self, tree: ttk.Treeview):
+        defaults = list(getattr(tree, "_default_columns", getattr(tree, "_all_columns", tree["columns"])))
+        key = getattr(tree, "_table_key", None)
+        if key and key in self.project.settings.table_columns:
+            del self.project.settings.table_columns[key]
+            self._persist()
+        view = getattr(tree, "_student_view", None)
+        if view:
+            default_orders = {
+                "classlist": ["#", "ID / Number", "Last name", "First name", "Added"],
+                "overview": ["#", "Last name", "First name"],
+                "seating": ["Last name", "First name", "Seat", "Lock"],
+            }
+            if view in default_orders:
+                self._student_column_orders[view] = list(default_orders[view])
+        tree["displaycolumns"] = defaults
+
+    def _open_table_columns_from_button(self, tree: ttk.Treeview, widget):
+        x = widget.winfo_rootx()
+        y = widget.winfo_rooty() + widget.winfo_height() + 2
+        self._open_table_columns_menu(tree, x, y)
+
+    def _pack_table_controls(self, parent, get_tree, side: str = "right"):
+        """Pack compact 'Restore default' and 'Columns ▾' buttons for a table."""
+        reset_btn = Btn(parent, "Restore default", lambda: self._reset_table_columns(get_tree()), "ghost", small=True)
+        cols_btn = Btn(
+            parent,
+            "Columns ▾",
+            lambda: self._open_table_columns_from_button(get_tree(), cols_btn),
+            "ghost",
+            small=True,
+        )
+        if side == "right":
+            reset_btn.pack(side="right")
+            cols_btn.pack(side="right", padx=(0, 4))
+        else:
+            cols_btn.pack(side="left", padx=(0, 4))
+            reset_btn.pack(side="left")
+        return cols_btn, reset_btn
+
+    def _bind_tree_column_resize(self, tree: ttk.Treeview):
+        """Show ↔ cursor on column dividers, auto-fit on divider double-click, and right-click header for Columns."""
+        def on_motion(event):
+            region = tree.identify_region(event.x, event.y)
+            if region == "separator":
+                tree.configure(cursor="sb_h_double_arrow")
+                self.status.set("Drag ↔ to resize column · Double-click divider to auto-fit · Right-click header for columns")
+            elif region == "heading":
+                display = list(tree["displaycolumns"])
+                if display == ["#all"]:
+                    display = list(tree["columns"])
+                idx = int(tree.identify_column(event.x).lstrip("#") or 0) - 1
+                sortable = ("First name", "Last name", "ID / Number")
+                if 0 <= idx < len(display) and display[idx] in sortable:
+                    tree.configure(cursor="hand2")
+                else:
+                    tree.configure(cursor="")
+            else:
+                tree.configure(cursor="")
+
+        def on_double_click(event):
+            if tree.identify_region(event.x, event.y) != "separator":
+                return
+            col_ref = tree.identify_column(event.x)
+            if not col_ref:
+                return
+            idx = int(col_ref.lstrip("#") or 0) - 1
+            display = list(tree["displaycolumns"])
+            if display == ["#all"]:
+                display = list(tree["columns"])
+            if not (0 <= idx < len(display)):
+                return
+            col_id = display[idx]
+            h_font = tkfont.Font(font=font(9, True))
+            c_font = tkfont.Font(font=font(10))
+            best = h_font.measure(str(tree.heading(col_id, "text"))) + 18
+            for iid in tree.get_children():
+                val = tree.set(iid, col_id)
+                if val:
+                    best = max(best, c_font.measure(str(val)) + 18)
+            tree.column(col_id, width=max(44, min(best, 420)))
+            return "break"
+
+        def on_right_click(event):
+            if tree.identify_region(event.x, event.y) in ("heading", "separator"):
+                self._open_table_columns_menu(tree, event.x_root, event.y_root)
+                return "break"
+
+        tree.bind("<Motion>", on_motion, add="+")
+        tree.bind("<Leave>", lambda _e: tree.configure(cursor=""), add="+")
+        tree.bind("<Double-1>", on_double_click, add="+")
+        tree.bind("<Button-3>", on_right_click, add="+")
 
     @staticmethod
     def _student_sort_value(student: Student, key: str):
@@ -375,58 +564,84 @@ class AttendanceApp(tk.Tk):
         return f"{title} {'↓' if self._student_sort_reverse else '↑'}"
 
     def _bind_student_table(self, tree: ttk.Treeview, view: str):
-        if view == "classlist":
-            cols = self._student_column_orders[view]
-            tree["displaycolumns"] = cols
-            keys = {"First name": "first_name", "Last name": "last_name", "ID / Number": "id"}
-            for col, key in keys.items():
-                tree.heading(col, text=self._sort_heading(key, col), command=lambda k=key: self._sort_students_by(k))
-            tree.bind("<Motion>", lambda e: self._student_tree_hover(tree, e))
-        elif view == "seating":
-            tree["displaycolumns"] = self._student_column_orders[view]
-            for col, key in (("First name", "first_name"), ("Last name", "last_name")):
-                tree.heading(col, text=self._sort_heading(key, col), command=lambda k=key: self._sort_students_by(k))
-            tree.bind("<Motion>", lambda e: self._student_tree_hover(tree, e))
+        tree._student_view = view
+        key = getattr(tree, "_table_key", None)
+        has_saved = bool(key and self.project.settings.table_columns.get(key))
+        visible = self._visible_table_columns(tree)
+        if has_saved:
+            tree["displaycolumns"] = visible
+        elif view in ("classlist", "seating"):
+            cols = [c for c in self._student_column_orders[view] if c in visible]
+            tree["displaycolumns"] = cols or visible
         elif view == "overview":
-            tree["displaycolumns"] = self._student_column_orders[view] + [
-                c for c in tree["columns"] if c not in self._student_column_orders[view]
-            ]
-            for col, key in (("First name", "first_name"), ("Last name", "last_name")):
-                tree.heading(col, text=self._sort_heading(key, col), command=lambda k=key: self._sort_students_by(k))
-            tree.bind("<Motion>", lambda e: self._student_tree_hover(tree, e))
-        self._bind_tree_column_drag(tree, view)
+            ordered = [c for c in self._student_column_orders[view] if c in visible]
+            tree["displaycolumns"] = ordered + [c for c in visible if c not in ordered]
+
+        if view == "classlist":
+            keys = {"First name": "first_name", "Last name": "last_name", "ID / Number": "id"}
+            for col, skey in keys.items():
+                tree.heading(col, text=self._sort_heading(skey, col), command=lambda k=skey: self._sort_students_by(k))
+        elif view in ("seating", "overview"):
+            for col, skey in (("First name", "first_name"), ("Last name", "last_name")):
+                tree.heading(col, text=self._sort_heading(skey, col), command=lambda k=skey: self._sort_students_by(k))
+        tree.bind("<Motion>", lambda e: self._student_tree_hover(tree, e), add="+")
 
     def _student_tree_hover(self, tree: ttk.Treeview, event):
         if tree.identify_region(event.x, event.y) != "heading":
             return
         col_idx = int(tree.identify_column(event.x).lstrip("#") or 0) - 1
         display = list(tree["displaycolumns"])
+        if display == ["#all"]:
+            display = list(tree["columns"])
         if 0 <= col_idx < len(display) and display[col_idx] in ("First name", "Last name", "ID / Number"):
-            self.status.set("Click First name, Last name, or ID to sort ascending / descending · Drag headers to reorder")
+            self.status.set("Click First name, Last name, or ID to sort · Drag any header to swap · Right-click for columns")
 
-    def _bind_tree_column_drag(self, tree: ttk.Treeview, view: str):
+    def _bind_tree_column_drag(self, tree: ttk.Treeview):
+        """Allow dragging any column header onto another column header to swap them."""
         drag = {"source": None}
+
+        def _display_list() -> List[str]:
+            disp = list(tree["displaycolumns"])
+            return list(tree["columns"]) if disp == ["#all"] else disp
 
         def press(event):
             if tree.identify_region(event.x, event.y) == "heading":
-                display = list(tree["displaycolumns"])
+                display = _display_list()
                 idx = int(tree.identify_column(event.x).lstrip("#") or 0) - 1
-                if 0 <= idx < len(display) and display[idx] in ("First name", "Last name"):
+                if 0 <= idx < len(display):
                     drag["source"] = idx
+
+        def motion(event):
+            if drag["source"] is not None:
+                tree.configure(cursor="exchange")
+                return "break"
 
         def release(event):
             source = drag.pop("source", None)
-            if source is None or tree.identify_region(event.x, event.y) != "heading":
+            if source is None:
                 return
-            display = list(tree["displaycolumns"])
-            target = int(tree.identify_column(event.x).lstrip("#") or 0) - 1
+            tree.configure(cursor="")
+            if not (0 <= event.x <= max(1, tree.winfo_width()) and -40 <= event.y <= max(40, tree.winfo_height())):
+                return
+            col_ref = tree.identify_column(event.x)
+            if not col_ref:
+                return
+            display = _display_list()
+            target = int(col_ref.lstrip("#") or 0) - 1
             if 0 <= target < len(display) and target != source:
                 display[source], display[target] = display[target], display[source]
-                self._student_column_orders[view] = display
                 tree["displaycolumns"] = display
+                view = getattr(tree, "_student_view", None)
+                if view:
+                    self._student_column_orders[view] = list(display)
+                key = getattr(tree, "_table_key", None)
+                if key:
+                    self.project.settings.table_columns[key] = list(display)
+                    self._persist()
                 return "break"
 
         tree.bind("<ButtonPress-1>", press, add="+")
+        tree.bind("<B1-Motion>", motion, add="+")
         tree.bind("<ButtonRelease-1>", release, add="+")
 
     def _att_drag_target(self, x_root: int) -> Optional[str]:
@@ -554,6 +769,57 @@ class AttendanceApp(tk.Tk):
             Btn(box, action_text, action, "primary").pack(pady=(14, 0))
 
     # ================================================================ ATTENDANCE
+    def _attach_tooltip(self, widget, text: str):
+        """Show a subtle floating tooltip and status-bar hint on hover."""
+        state = {"win": None, "job": None}
+
+        def hide(_e=None):
+            if state["job"] is not None:
+                try:
+                    self.after_cancel(state["job"])
+                except tk.TclError:
+                    pass
+                state["job"] = None
+            if state["win"] is not None:
+                try:
+                    state["win"].destroy()
+                except tk.TclError:
+                    pass
+                state["win"] = None
+
+        def show_tip():
+            state["job"] = None
+            if not widget.winfo_exists():
+                return
+            tip = tk.Toplevel(self)
+            tip.wm_overrideredirect(True)
+            x = widget.winfo_rootx() + 4
+            y = widget.winfo_rooty() + widget.winfo_height() + 6
+            tip.wm_geometry(f"+{x}+{y}")
+            lbl = tk.Label(
+                tip,
+                text=text,
+                bg=C["side"],
+                fg="white",
+                font=font(8),
+                padx=8,
+                pady=4,
+                relief="solid",
+                bd=1,
+                highlightthickness=0,
+            )
+            lbl.pack()
+            state["win"] = tip
+
+        def enter(_e):
+            self.status.set(text)
+            hide()
+            state["job"] = self.after(300, show_tip)
+
+        widget.bind("<Enter>", enter, add="+")
+        widget.bind("<Leave>", hide, add="+")
+        widget.bind("<ButtonPress-1>", hide, add="+")
+
     def _build_attendance_page(self, page):
         bar = Card(page, pady=14)
         bar.pack(fill="x", pady=(0, 14))
@@ -577,10 +843,21 @@ class AttendanceApp(tk.Tk):
         self.session_term_combo = ttk.Combobox(controls, textvariable=self.session_term_var, state="readonly", width=16)
         self.session_term_combo.pack(side="left")
         self.session_term_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_session_term_selected())
-        Btn(controls, "Clear session", self._clear_session, "danger", small=True).pack(side="right")
-        Btn(controls, "Recitation picker", self._open_recitation_picker, "primary", small=True).pack(side="right", padx=8)
-        Btn(controls, "Mark leftovers late", self._mark_leftovers_late, "secondary", small=True).pack(side="right", padx=(8, 0))
-        Btn(controls, "Mark all present", self._mark_all_present, "secondary", small=True).pack(side="right", padx=8)
+        b_clear = Btn(controls, "Clear", self._clear_session, "danger", small=True)
+        b_clear.pack(side="right")
+        b_recit = Btn(controls, "Recitation", self._open_recitation_picker, "primary", small=True)
+        b_recit.pack(side="right", padx=8)
+        b_rest_abs = Btn(controls, "Rest absent", self._mark_leftovers_absent, "secondary", small=True)
+        b_rest_abs.pack(side="right", padx=(8, 0))
+        b_rest_late = Btn(controls, "Rest late", self._mark_leftovers_late, "secondary", small=True)
+        b_rest_late.pack(side="right", padx=(8, 0))
+        b_all_pres = Btn(controls, "All present", self._mark_all_present, "secondary", small=True)
+        b_all_pres.pack(side="right", padx=8)
+        self._attach_tooltip(b_all_pres, "Mark all students in this session as Present")
+        self._attach_tooltip(b_rest_late, "Mark all unmarked students as Late")
+        self._attach_tooltip(b_rest_abs, "Mark all unmarked students as Absent")
+        self._attach_tooltip(b_recit, "Open random recitation picker")
+        self._attach_tooltip(b_clear, "Clear all marks for this session")
 
         tk.Frame(bar.body, bg=C["border"], height=1).pack(fill="x", pady=(12, 10))
 
@@ -1060,18 +1337,27 @@ class AttendanceApp(tk.Tk):
         sess.held = bool(sub.students)
         self._after_mark_change()
 
-    def _mark_leftovers_late(self):
+    def _mark_leftovers(self, value: float, label_name: str):
         sub, sess = self._current_subject(), self._current_session()
         if not sub or not sess:
             return
         changed = 0
         for i in range(len(sub.students)):
             if sess.marks.get(i) is None:
-                sess.marks[i] = 0.5
+                sess.marks[i] = value
                 changed += 1
         sess.held = any(v is not None for v in sess.marks.values())
         self._after_mark_change()
-        self.status.set(f"Marked {changed} unmarked student(s) as Late." if changed else "No unmarked students left in this session.")
+        self.status.set(
+            f"Marked {changed} unmarked student(s) as {label_name}."
+            if changed else "No unmarked students left in this session."
+        )
+
+    def _mark_leftovers_late(self):
+        self._mark_leftovers(0.5, "Late")
+
+    def _mark_leftovers_absent(self):
+        self._mark_leftovers(0, "Absent")
 
     def _clear_session(self):
         sess = self._current_session()
@@ -1159,8 +1445,11 @@ class AttendanceApp(tk.Tk):
         # students table
         cols = ["#", "Last name", "First name"] + [t.name for t in s.terms] + ["Semester %", "Grade", "Status"]
         widths = [44, 160, 160] + [82] * len(s.terms) + [96, 76, 110]
-        label(self.ov_students_host, f"  {sub.name}", 11, True).pack(fill="x", pady=(14, 8))
-        tree = self._tree(self.ov_students_host, cols, widths, name_col=(1, 2))
+        ov_stud_head = tk.Frame(self.ov_students_host, bg=C["surface"])
+        ov_stud_head.pack(fill="x", pady=(14, 8))
+        label(ov_stud_head, f"  {sub.name}", 11, True).pack(side="left")
+        tree = self._tree(self.ov_students_host, cols, widths, name_col=(1, 2), table_key="overview_students")
+        self._pack_table_controls(ov_stud_head, lambda t=tree: t)
         self._bind_student_table(tree, "overview")
         tree.tag_configure("risk", background=TONES["risk"][0], foreground=TONES["risk"][1])
         for display_i, i in enumerate(self._student_indices(sub)):
@@ -1182,12 +1471,28 @@ class AttendanceApp(tk.Tk):
                 self.ov_resize_hint.pack(fill="x", before=self.ov_split, pady=(0, 4))
             if str(self.ov_subj_card) not in self.ov_split.panes():
                 self.ov_split.add(self.ov_subj_card, weight=1)
-            cols = ["#", "Subject", "Meets", "Students"] + [t.name for t in s.terms] + ["Semester %", "Held"]
-            widths = [44, 220, 100, 80] + [90] * len(s.terms) + [100, 70]
-            t2 = self._tree(self.ov_subjects_host, cols, widths, height=min(len(self.project.subjects), 4))
+            ov_subj_head = tk.Frame(self.ov_subjects_host, bg=C["surface"])
+            ov_subj_head.pack(fill="x", pady=(0, 6))
+            label(ov_subj_head, "All subjects", 10, True, fg=C["muted"]).pack(side="left")
+            cols = ["#", "Code", "Subject", "Meets", "Students"] + [t.name for t in s.terms] + ["Semester %", "Held"]
+            widths = [44, 76, 200, 96, 78] + [86] * len(s.terms) + [96, 70]
+            default_cols = (
+                cols if any(sb.course_code for sb in self.project.subjects)
+                else [c for c in cols if c != "Code"]
+            )
+            t2 = self._tree(
+                self.ov_subjects_host,
+                cols,
+                widths,
+                height=min(len(self.project.subjects), 4),
+                name_col=2,
+                table_key="overview_subjects",
+                default_columns=default_cols,
+            )
+            self._pack_table_controls(ov_subj_head, lambda t=t2: t)
             for i, sb in enumerate(self.project.subjects):
                 a = self.project.class_term_averages(sb)
-                t2.insert("", tk.END, values=[i + 1, sb.name, "/".join(sb.meeting_days), len(sb.students)]
+                t2.insert("", tk.END, values=[i + 1, sb.course_code or "—", sb.name, "/".join(sb.meeting_days), len(sb.students)]
                           + [fmt(a.get(t.name)) for t in s.terms]
                           + [fmt(a.get("SEMESTER")), self.project.sessions_held_count(sb)])
         else:
@@ -1201,28 +1506,56 @@ class AttendanceApp(tk.Tk):
         page.columnconfigure(1, weight=1, uniform="cl")
         page.rowconfigure(0, weight=1)
 
-        left = Card(page)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
-        self._section_head(left.body, "Subjects", "Pick one to manage its students",
-                           lambda r: Btn(r, "+ New subject", self._add_subject, "primary", small=True).pack(side="right"))
-        self.subj_tree = self._tree(left.body, ("Subject", "Meets", "Time", "Students", "Added"), (150, 68, 98, 62, 84), name_col=0)
+        left = Card(page, padx=14, pady=14)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        subj_cols = ("Code", "Subject", "Year level", "Meets", "Time", "Students", "Added")
+        subj_defaults = self._default_subject_columns()
+        def _build_subj_actions(r):
+            Btn(r, "+ New subject", self._add_subject, "primary", small=True).pack(side="right")
+            self._pack_table_controls(r, lambda: self.subj_tree)
+        self._section_head(
+            left.body,
+            "Subjects",
+            "Pick one to manage its students",
+            _build_subj_actions,
+        )
+        self.subj_tree = self._tree(
+            left.body,
+            subj_cols,
+            (72, 134, 90, 68, 74, 64, 78),
+            name_col=1,
+            table_key="classlist_subjects",
+            default_columns=subj_defaults,
+        )
         self.subj_tree.column("Subject", anchor="w")
         self.subj_tree.bind("<<TreeviewSelect>>", self._on_subject_tree_select)
-        self.subj_tree.bind("<Double-1>", lambda _e: self._edit_subject())
+        self.subj_tree.bind("<Double-1>", lambda _e: self._edit_subject(), add="+")
         bar = tk.Frame(left.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
         Btn(bar, "Edit", self._edit_subject).pack(side="left")
 
-        right = Card(page)
+        right = Card(page, padx=14, pady=14)
         right.grid(row=0, column=1, sticky="nsew")
-        self.stud_sub = self._section_head(
-            right.body, "Students", " ",
-            lambda r: Btn(r, "+ Add student", self._add_student, "primary", small=True).pack(side="right"))
+        head_row = tk.Frame(right.body, bg=C["surface"])
+        head_row.pack(fill="x", pady=(0, 12))
+        title_box = tk.Frame(head_row, bg=C["surface"])
+        title_box.pack(side="left", fill="x", expand=True)
+        self.stud_sub = label(title_box, "Students", 12, True)
+        self.stud_sub.pack(anchor="w")
+        self.stud_meta = label(title_box, " ", 9, fg=C["muted"])
+        self.stud_meta.pack(anchor="w")
+        Btn(head_row, "+ Add student", self._add_student, "primary", small=True).pack(side="right")
+        self._pack_table_controls(head_row, lambda: self.stud_tree)
+
         self.stud_tree = self._tree(
-            right.body, ("#", "ID / Number", "Last name", "First name", "Added"), (44, 105, 130, 130, 90), name_col=(2, 3)
+            right.body,
+            ("#", "ID / Number", "Last name", "First name", "Added"),
+            (36, 98, 116, 116, 80),
+            name_col=(2, 3),
+            table_key="classlist_students",
         )
         self._bind_student_table(self.stud_tree, "classlist")
-        self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student())
+        self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student(), add="+")
         bar = tk.Frame(right.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
         Btn(bar, "Edit", self._edit_student).pack(side="left")
@@ -1230,12 +1563,37 @@ class AttendanceApp(tk.Tk):
         Btn(bar, "Paste names", self._paste_student_names, "secondary", small=True).pack(side="right", padx=(0, 6))
         Btn(bar, "Import names from .txt…", self._import_students, "ghost").pack(side="right")
 
+    @staticmethod
+    def _compact_subject_time(sub: Subject) -> str:
+        if sub.meeting_schedule:
+            starts = [m.get("start_time", "").strip() for m in sub.meeting_schedule if m.get("start_time")]
+            if starts:
+                if len(set(starts)) == 1:
+                    return starts[0]
+                return f"{sub.meeting_schedule[0].get('day', '')} {starts[0]}".strip()
+        return (sub.start_time or sub.time_schedule or "—").strip()
+
+    def _default_subject_columns(self) -> List[str]:
+        cols = ["Subject", "Year level", "Time", "Students", "Added"]
+        if any(s.course_code for s in self.project.subjects):
+            cols.insert(0, "Code")
+        return cols
+
     def _subject_summary(self, i: int, sub: Subject) -> tuple:
-        name = sub.name + (f"  ·  {sub.class_info}" if sub.class_info else "")
         added = sub.created_on.isoformat() if sub.created_on else "—"
-        return (name, "/".join(sub.meeting_days), sub.time_schedule or "—", len(sub.students), added)
+        return (
+            sub.course_code or "—",
+            sub.name,
+            sub.class_info or "—",
+            "/".join(sub.meeting_days) or "—",
+            self._compact_subject_time(sub),
+            len(sub.students),
+            added,
+        )
 
     def _refresh_subject_tree(self):
+        self.subj_tree._default_columns = self._default_subject_columns()
+        self._apply_table_column_visibility(self.subj_tree)
         self.subj_tree.delete(*self.subj_tree.get_children())
         for i, sub in enumerate(self.project.subjects):
             self.subj_tree.insert("", tk.END, iid=str(i), values=self._subject_summary(i, sub))
@@ -1244,7 +1602,7 @@ class AttendanceApp(tk.Tk):
             self.subj_tree.selection_set(str(idx))
 
     def _refresh_subject_combo(self):
-        names = [s.name + (f" · {s.class_info}" if s.class_info else "") for s in self.project.subjects]
+        names = [s.name for s in self.project.subjects]
         self.subject_combo["values"] = names
         if names:
             self.current_subject_idx = min(self.current_subject_idx, len(names) - 1)
@@ -1282,56 +1640,72 @@ class AttendanceApp(tk.Tk):
         self._refresh_seating()
         self._refresh_overview()
 
+    def _resolve_scheduled_subject(
+        self, now: Optional[datetime] = None
+    ) -> Tuple[Optional[int], bool, Optional[Tuple[str, str]]]:
+        """Return (subject_idx, is_current, (day_str, start_str)) for the active or next upcoming class."""
+        now = now or datetime.now()
+        today_idx = now.weekday()
+        day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        day = day_names[today_idx]
+        minute_now = now.hour * 60 + now.minute
+        match = None
+        upcoming = None  # (day_offset, start_min, idx, day_str, start_str)
+        for idx, sub in enumerate(self.project.subjects):
+            meetings = sub.meeting_schedule or [
+                {"day": d, "start_time": sub.start_time, "end_time": sub.end_time}
+                for d in sub.meeting_days
+            ]
+            for meeting in meetings:
+                mday = meeting.get("day", "")
+                if mday not in day_names:
+                    continue
+                try:
+                    start = datetime.strptime(meeting.get("start_time", ""), "%I:%M %p")
+                    end = datetime.strptime(meeting.get("end_time", ""), "%I:%M %p")
+                except ValueError:
+                    continue
+                start_min = start.hour * 60 + start.minute
+                end_min = end.hour * 60 + end.minute
+                if mday == day and start_min <= minute_now < end_min:
+                    match = idx
+                    break
+                offset = (day_names.index(mday) - today_idx) % 7
+                if offset == 0 and start_min <= minute_now:
+                    offset = 7
+                cand = (offset, start_min, idx, mday, meeting.get("start_time", ""))
+                if upcoming is None or cand[:2] < upcoming[:2]:
+                    upcoming = cand
+            if match is not None:
+                break
+
+        if match is not None:
+            return match, True, None
+        if upcoming is not None:
+            return upcoming[2], False, (upcoming[3], upcoming[4])
+        return None, False, None
+
+    def _apply_auto_class_selection(self, force: bool = False):
+        if not self.winfo_exists() or not self.project.settings.auto_select_class_by_time:
+            return
+        target_idx, is_current, upcoming_info = self._resolve_scheduled_subject()
+        if target_idx is not None and (force or target_idx != self._last_auto_class_idx):
+            self._last_auto_class_idx = target_idx
+            if target_idx != self.current_subject_idx:
+                self._set_subject(target_idx)
+                if is_current:
+                    self.status.set(f"Switched to {self.project.subjects[target_idx].name} for its scheduled class time.")
+                elif upcoming_info is not None:
+                    self.status.set(
+                        f"Selected upcoming class: {self.project.subjects[target_idx].name} ({upcoming_info[0]} {upcoming_info[1]})."
+                    )
+        elif target_idx is None:
+            self._last_auto_class_idx = None
+
     def _auto_select_class_by_time(self):
         if not self.winfo_exists():
             return
-        if self.project.settings.auto_select_class_by_time:
-            now = datetime.now()
-            today_idx = now.weekday()
-            day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-            day = day_names[today_idx]
-            minute_now = now.hour * 60 + now.minute
-            match = None
-            upcoming = None  # (day_offset, start_min, idx, day_str, start_str)
-            for idx, sub in enumerate(self.project.subjects):
-                meetings = sub.meeting_schedule or [
-                    {"day": d, "start_time": sub.start_time, "end_time": sub.end_time}
-                    for d in sub.meeting_days
-                ]
-                for meeting in meetings:
-                    mday = meeting.get("day", "")
-                    if mday not in day_names:
-                        continue
-                    try:
-                        start = datetime.strptime(meeting.get("start_time", ""), "%I:%M %p")
-                        end = datetime.strptime(meeting.get("end_time", ""), "%I:%M %p")
-                    except ValueError:
-                        continue
-                    start_min = start.hour * 60 + start.minute
-                    end_min = end.hour * 60 + end.minute
-                    if mday == day and start_min <= minute_now < end_min:
-                        match = idx
-                        break
-                    offset = (day_names.index(mday) - today_idx) % 7
-                    if offset == 0 and start_min <= minute_now:
-                        offset = 7
-                    cand = (offset, start_min, idx, mday, meeting.get("start_time", ""))
-                    if upcoming is None or cand[:2] < upcoming[:2]:
-                        upcoming = cand
-                if match is not None:
-                    break
-
-            target_idx = match if match is not None else (upcoming[2] if upcoming is not None else None)
-            if target_idx is not None and target_idx != self._last_auto_class_idx:
-                self._last_auto_class_idx = target_idx
-                if target_idx != self.current_subject_idx:
-                    self._set_subject(target_idx)
-                    if match is not None:
-                        self.status.set(f"Switched to {self.project.subjects[target_idx].name} for its scheduled class time.")
-                    else:
-                        self.status.set(f"Selected upcoming class: {self.project.subjects[target_idx].name} ({upcoming[3]} {upcoming[4]}).")
-            elif target_idx is None:
-                self._last_auto_class_idx = None
+        self._apply_auto_class_selection(force=False)
         self.after(30000, self._auto_select_class_by_time)
 
     def _load_students_for_current(self):
@@ -1339,6 +1713,15 @@ class AttendanceApp(tk.Tk):
         sub = self._current_subject()
         if self.stud_sub:
             self.stud_sub.configure(text=sub.name if sub else "Add a subject first")
+        if hasattr(self, "stud_meta"):
+            if sub:
+                meets = "/".join(sub.meeting_days)
+                time_txt = self._compact_subject_time(sub)
+                n_stud = len(sub.students)
+                parts = [p for p in (meets, time_txt, f"{n_stud} student{'s' if n_stud != 1 else ''}") if p and p != "—"]
+                self.stud_meta.configure(text=" · ".join(parts))
+            else:
+                self.stud_meta.configure(text=" ")
         if not sub:
             return
         for display_i, i in enumerate(self._student_indices(sub)):
@@ -1452,7 +1835,7 @@ class AttendanceApp(tk.Tk):
         body.pack(fill="both", expand=True, padx=20, pady=18)
         label(body, "Deleted classes", 16, True).pack(anchor="w")
         label(body, "Classes stay here for 30 days, then are removed automatically.", 9, fg=C["muted"]).pack(anchor="w", pady=(3, 12))
-        tree = self._tree(body, ("Class", "Deleted", "Expires", "Action"), (250, 110, 110, 150), height=8)
+        tree = self._tree(body, ("Class", "Deleted", "Expires", "Action"), (250, 110, 110, 150), height=8, table_key="trash")
         def refresh():
             tree.delete(*tree.get_children())
             for i, entry in enumerate(self.project.deleted_subjects):
@@ -1607,18 +1990,19 @@ class AttendanceApp(tk.Tk):
 
         self._section_head(card.body, "No-class dates",
                            "Skipped when generating schedules; later sessions shift forward.", right)
-        self.hol_tree = self._tree(card.body, ("From", "To", "Reason"), (130, 130, 420))
+        self.hol_tree = self._tree(card.body, ("From", "To", "Reason"), (130, 130, 420), table_key="holidays")
         self.hol_tree.column("Reason", anchor="w", stretch=True)
         self.hol_tree.column("From", anchor="w")
         self.hol_tree.column("To", anchor="w")
         self.hol_tree.heading("Reason", anchor="w")
         self.hol_tree.heading("From", anchor="w")
         self.hol_tree.heading("To", anchor="w")
-        self.hol_tree.bind("<Double-1>", lambda _e: self._edit_holiday())
+        self.hol_tree.bind("<Double-1>", lambda _e: self._edit_holiday(), add="+")
         bar = tk.Frame(card.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
         Btn(bar, "Edit", self._edit_holiday).pack(side="left")
         Btn(bar, "Remove", self._remove_holiday, "danger").pack(side="left", padx=8)
+        self._pack_table_controls(bar, lambda: self.hol_tree)
 
     def _refresh_holidays(self):
         self.hol_tree.delete(*self.hol_tree.get_children())
@@ -1777,7 +2161,7 @@ class AttendanceApp(tk.Tk):
 
         self.seat_roster_panel = tk.Frame(self.seat_side_host, bg=C["surface"])
         self.seat_roster_tree = self._tree(
-            self.seat_roster_panel, ("Last name", "First name", "Seat", "Lock"), (95, 95, 65, 50), name_col=(0, 1)
+            self.seat_roster_panel, ("Last name", "First name", "Seat", "Lock"), (95, 95, 65, 50), name_col=(0, 1), table_key="seating_roster"
         )
         self._bind_student_table(self.seat_roster_tree, "seating")
         self.seat_roster_tree.tag_configure("unseated", background=TONES["mid"][0], foreground=TONES["mid"][1])
@@ -1789,14 +2173,18 @@ class AttendanceApp(tk.Tk):
         r_actions.pack(fill="x", pady=(8, 0))
         Btn(r_actions, "Place in next empty", self._place_selected_student, "secondary", small=True).pack(side="left")
         Btn(r_actions, "Clear selection", self._clear_seat_selection, "ghost", small=True).pack(side="right")
+        r_cols = tk.Frame(self.seat_roster_panel, bg=C["surface"])
+        r_cols.pack(fill="x", pady=(4, 0))
+        self._pack_table_controls(r_cols, lambda: self.seat_roster_tree)
 
         self.seat_log_panel = tk.Frame(self.seat_side_host, bg=C["surface"])
         self.seat_log_tree = self._tree(
-            self.seat_log_panel, ("Time", "Activity"), (92, 170), name_col=1
+            self.seat_log_panel, ("Time", "Activity"), (92, 170), name_col=1, table_key="seating_log"
         )
         l_actions = tk.Frame(self.seat_log_panel, bg=C["surface"])
         l_actions.pack(fill="x", pady=(8, 0))
-        Btn(l_actions, "Clear log", self._clear_seating_log, "ghost", small=True).pack(side="right")
+        Btn(l_actions, "Clear log", self._clear_seating_log, "ghost", small=True).pack(side="left")
+        self._pack_table_controls(l_actions, lambda: self.seat_log_tree)
 
         self._seat_combos: List[List[Optional[ttk.Combobox]]] = []
         self._seat_student_choices: List[List[List[int]]] = []
@@ -2538,12 +2926,13 @@ class AttendanceApp(tk.Tk):
         self._section_head(
             terms.body, "Terms", "Sessions join the first term ending on/after them.",
             lambda r: Btn(r, "+ Add term", self._add_term, "primary", small=True).pack(side="right"))
-        self.terms_tree = self._tree(terms.body, ("#", "Term", "Ends on"), (44, 200, 140), height=6)
-        self.terms_tree.bind("<Double-1>", lambda _e: self._edit_term())
+        self.terms_tree = self._tree(terms.body, ("#", "Term", "Ends on"), (44, 200, 140), height=6, table_key="settings_terms")
+        self.terms_tree.bind("<Double-1>", lambda _e: self._edit_term(), add="+")
         bar = tk.Frame(terms.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
         Btn(bar, "Edit", self._edit_term).pack(side="left")
         Btn(bar, "Remove", self._remove_term, "danger").pack(side="left", padx=8)
+        self._pack_table_controls(bar, lambda: self.terms_tree)
         label(terms.body, "Term changes take effect when you apply settings.", 9, fg=C["muted"]).pack(anchor="w", pady=(12, 0))
         class_actions = tk.Frame(terms.body, bg=C["surface"])
         class_actions.pack(fill="x", pady=(14, 0))

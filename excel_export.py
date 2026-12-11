@@ -487,9 +487,12 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         ws.cell(row, 1, row_idx + 1).border = THIN
         ws.cell(row, 1).alignment = CENTER
 
-        id_cell = ws.cell(row, 2, student.id if student.id else "—")
+        id_val, id_fmt = _excel_id_cell_value(student.id)
+        id_cell = ws.cell(row, 2, id_val)
         id_cell.border = THIN
         id_cell.alignment = CENTER
+        if id_fmt:
+            id_cell.number_format = id_fmt
         if student.id:
             id_cell.font = BLUE_INPUT
             id_cell.fill = YELLOW
@@ -677,6 +680,17 @@ def export_to_excel(project: AttendanceProject, path: str) -> str:
     return path
 
 
+def _excel_id_cell_value(raw_id: Optional[str]):
+    """Return (value, number_format) for an Excel ID cell, storing numeric IDs as ints."""
+    sid = (raw_id or "").strip()
+    if not sid:
+        return "—", None
+    if sid.isdigit():
+        fmt = "0" * len(sid) if len(sid) > 1 and sid.startswith("0") else "0"
+        return int(sid), fmt
+    return sid, None
+
+
 def _clean_cell_text(val) -> str:
     if val is None:
         return ""
@@ -778,7 +792,13 @@ def import_from_excel(path: str) -> AttendanceProject:
             raw_name = _clean_cell_text(ws.cell(r, name_col).value)
             if not raw_name or raw_name.upper() == "CLASS AVERAGE":
                 break
-            sid = _clean_cell_text(ws.cell(r, id_col).value) if id_col else ""
+            sid = ""
+            if id_col:
+                id_cell = ws.cell(r, id_col)
+                sid = _clean_cell_text(id_cell.value)
+                fmt = id_cell.number_format or ""
+                if isinstance(id_cell.value, int) and len(fmt) > 1 and set(fmt) == {"0"}:
+                    sid = str(id_cell.value).zfill(len(fmt))
             first, last = parse_student_name(raw_name)
             full_name = f"{first} {last}".strip() or raw_name
             students.append(Student(name=full_name, first_name=first, last_name=last, id=sid or None))

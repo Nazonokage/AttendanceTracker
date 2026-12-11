@@ -38,6 +38,8 @@ def _format_cell_value(val, number_format: str) -> str:
     if isinstance(val, date):
         return val.strftime("%Y-%m-%d")
     if isinstance(val, (int, float)) and number_format:
+        if isinstance(val, int) and len(number_format) > 1 and set(number_format) == {"0"}:
+            return str(val).zfill(len(number_format))
         if "%" in number_format:
             decimals = 1 if ".0" in number_format else 0
             return f"{val * 100:.{decimals}f}%"

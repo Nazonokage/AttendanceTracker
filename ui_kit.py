@@ -144,7 +144,7 @@ def apply_theme(root: tk.Tk, dark: bool = False) -> None:
     s.configure("Treeview", background=C["surface"], fieldbackground=C["surface"], foreground=C["text"],
                 rowheight=34, borderwidth=0, font=font(10))
     s.configure("Treeview.Heading", background=C["field"], foreground=C["muted"], font=font(9, True),
-                relief="flat", padding=(10, 8), borderwidth=0)
+                relief="flat", padding=(6, 8), borderwidth=0)
     s.map("Treeview", background=[("selected", C["primary_soft"])], foreground=[("selected", C["text"])])
     s.map("Treeview.Heading", background=[("active", C["border"])])
     s.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
