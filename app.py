@@ -65,7 +65,7 @@ class AttendanceApp(tk.Tk):
         self._pending_student_idx: Optional[int] = None
         self._highlighted_seat: Optional[Tuple[int, int]] = None
         self._seat_side_tab = "roster"
-        self._student_sort_by: Optional[str] = None
+        self._student_sort_by: Optional[str] = "last_name"
         self._student_sort_reverse = False
         self._student_column_orders = {
             "classlist": ["#", "ID / Number", "Last name", "First name", "Added"],
@@ -850,8 +850,6 @@ class AttendanceApp(tk.Tk):
         self.session_term_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_session_term_selected())
         b_clear = Btn(controls, "Clear", self._clear_session, "danger", small=True)
         b_clear.pack(side="right")
-        b_group = Btn(controls, "Groupings", lambda: self.show_page("groupings"), "secondary", small=True)
-        b_group.pack(side="right", padx=(8, 0))
         b_recit = Btn(controls, "Recitation", self._open_recitation_picker, "primary", small=True)
         b_recit.pack(side="right", padx=8)
         b_rest_abs = Btn(controls, "Rest absent", self._mark_leftovers_absent, "secondary", small=True)
@@ -864,7 +862,6 @@ class AttendanceApp(tk.Tk):
         self._attach_tooltip(b_rest_late, "Mark all unmarked students as Late")
         self._attach_tooltip(b_rest_abs, "Mark all unmarked students as Absent")
         self._attach_tooltip(b_recit, "Open random recitation picker")
-        self._attach_tooltip(b_group, "Generate random student groupings")
         self._attach_tooltip(b_clear, "Clear all marks for this session")
 
         tk.Frame(bar.body, bg=C["border"], height=1).pack(fill="x", pady=(12, 10))
@@ -1154,6 +1151,21 @@ class AttendanceApp(tk.Tk):
             self._att_rows.append(dict(student_idx=i, tp=tp, tl=tl, ta=ta, pct=pct, meter=meter, pill=pill))
         self._paint_att()
 
+    def _threshold_meter_frac(self, pct: Optional[float]) -> float:
+        if pct is None:
+            return 0.0
+        s = self.project.settings
+        low = min(s.satisfactory_threshold, s.excellent_threshold)
+        high = max(s.satisfactory_threshold, s.excellent_threshold)
+        if high <= low:
+            return max(0.0, min(1.0, pct))
+        return max(0.0, min(1.0, (pct - low) / (high - low)))
+
+    def _display_pct(self, pct: Optional[float]) -> Optional[float]:
+        if pct is None:
+            return None
+        return min(pct, self.project.settings.excellent_threshold)
+
     def _paint_att(self):
         sub, sess = self._current_subject(), self._current_session()
         self._sync_session_term()
@@ -1173,9 +1185,10 @@ class AttendanceApp(tk.Tk):
             r["ta"].set_active(mark == 0)
             stats = self.project.student_term_stats(sub, i)
             pct = stats["semester_pct"]
+            shown_pct = self._display_pct(pct)
             tone = self._tone(stats["status"]) if pct is not None else "none"
-            r["pct"].configure(text=f"{pct*100:.1f}%" if pct is not None else "—")
-            r["meter"].set(pct or 0, tone)
+            r["pct"].configure(text=f"{shown_pct*100:.1f}%" if shown_pct is not None else "—")
+            r["meter"].set(self._threshold_meter_frac(pct), tone)
             r["pill"].set(stats["status"] or "No data", tone)
         if sess:
             self.att_date_lbl.configure(text=sess.date.strftime("%A, %b %d, %Y"))
@@ -1607,7 +1620,7 @@ class AttendanceApp(tk.Tk):
         avgs = self.project.class_term_averages(sub)
         counts = self.project.status_counts(sub)
         held = self.project.sessions_held_count(sub)
-        fmt = lambda v: f"{v*100:.1f}%" if v is not None else "—"
+        fmt = lambda v: f"{self._display_pct(v)*100:.1f}%" if v is not None else "—"
         risk = counts.get(s.atrisk_label, 0)
         self._kpi(self.kpi_row, 0, "Students", str(len(sub.students)), f"{'/'.join(sub.meeting_days)} · {sub.class_info or 'no section'}")
         self._kpi(self.kpi_row, 1, "Sessions held", str(held), f"of {len(sub.sessions)} scheduled")
@@ -1626,7 +1639,7 @@ class AttendanceApp(tk.Tk):
             label(head, fmt(v), 11, True).pack(side="right")
             m = Meter(c.body, width=150)
             m.pack(anchor="w", pady=(8, 0))
-            m.set(v or 0, self._tone(s.status_for(v)) if v is not None else "none")
+            m.set(self._threshold_meter_frac(v), self._tone(s.status_for(v)) if v is not None else "none")
 
         # students table
         cols = ["#", "Last name", "First name"] + [t.name for t in s.terms] + ["Semester %", "Grade", "Status"]
@@ -3054,14 +3067,17 @@ class AttendanceApp(tk.Tk):
     def _build_groupings_page(self, page):
         self._grp_groups: List[List[str]] = []
         self._grp_names: Dict[int, str] = {}
+        self._grp_offsets: Dict[int, Tuple[float, float]] = {}
         self._grp_selected_idx: Optional[int] = None
         self._grp_swap_src: Optional[Tuple[int, int]] = None
         self._grp_zoom: float = 1.0
         self._grp_pan_x: float = 0.0
         self._grp_pan_y: float = 0.0
         self._grp_pan_drag: Optional[Tuple[int, int]] = None
+        self._grp_drag: Optional[dict] = None
         self._grp_anim_job = None
         self._grp_float_job = None
+        self._grp_card_click_job = None
         self._grp_float_phase: float = 0.0
         self._grp_anim_t: float = 1.0
         self._grp_pool_var = tk.StringVar(value="present")
@@ -3095,6 +3111,7 @@ class AttendanceApp(tk.Tk):
 
         Btn(r1, "Clear", self._clear_groupings, "ghost", small=True).pack(side="right")
         Btn(r1, "Copy list", self._copy_groupings, "secondary", small=True).pack(side="right", padx=(0, 6))
+        Btn(r1, "Reset layout", self._reset_groupings_layout, "ghost", small=True).pack(side="right", padx=(0, 6))
         Btn(r1, "Shuffle & animate", self._generate_and_animate_groups, "primary", small=True).pack(side="right", padx=(0, 6))
         zoom_box = tk.Frame(r1, bg=C["surface"])
         zoom_box.pack(side="right", padx=(0, 10))
@@ -3177,7 +3194,7 @@ class AttendanceApp(tk.Tk):
         self._start_groupings_float()
 
     def _stop_groupings_timers(self):
-        for attr in ("_grp_anim_job", "_grp_float_job"):
+        for attr in ("_grp_anim_job", "_grp_float_job", "_grp_card_click_job"):
             job = getattr(self, attr, None)
             if job is not None:
                 try:
@@ -3216,10 +3233,38 @@ class AttendanceApp(tk.Tk):
         return "break"
 
     def _on_groupings_pan_start(self, event):
-        if not self.grp_canvas.find_withtag("current"):
+        if self._grp_drag is None and not self.grp_canvas.find_withtag("current"):
             self._grp_pan_drag = (event.x, event.y)
 
+    def _on_group_drag_start(self, event, idx: int):
+        self._grp_pan_drag = None
+        self._grp_drag = {
+            "idx": idx,
+            "start_x": event.x,
+            "start_y": event.y,
+            "last_x": event.x,
+            "last_y": event.y,
+            "moved": False,
+        }
+        return "break"
+
     def _on_groupings_pan_move(self, event):
+        if self._grp_drag is not None:
+            drag = self._grp_drag
+            if not drag["moved"] and math.hypot(event.x - drag["start_x"], event.y - drag["start_y"]) >= 5:
+                drag["moved"] = True
+            if drag["moved"]:
+                dx = event.x - drag["last_x"]
+                dy = event.y - drag["last_y"]
+                zoom = max(0.2, self._grp_zoom)
+                idx = drag["idx"]
+                ox, oy = self._grp_offsets.get(idx, (0.0, 0.0))
+                self._grp_offsets[idx] = (ox + dx / zoom, oy + dy / zoom)
+                drag["last_x"] = event.x
+                drag["last_y"] = event.y
+                self.grp_canvas.configure(cursor="fleur")
+                self._draw_groupings_graph()
+            return
         if self._grp_pan_drag is not None:
             dx = event.x - self._grp_pan_drag[0]
             dy = event.y - self._grp_pan_drag[1]
@@ -3229,12 +3274,31 @@ class AttendanceApp(tk.Tk):
             self._draw_groupings_graph()
 
     def _on_groupings_pan_end(self, _event):
+        if self._grp_drag is not None:
+            drag = self._grp_drag
+            self._grp_drag = None
+            self.grp_canvas.configure(cursor="")
+            if not drag["moved"]:
+                self._select_group_node(drag["idx"])
+            else:
+                g_title = self._grp_names.get(drag["idx"], f"Group {drag['idx'] + 1}")
+                self.status.set(f"Moved {g_title} · Click 'Reset layout' to snap back.")
         self._grp_pan_drag = None
+
+    def _reset_groupings_layout(self):
+        self._grp_offsets.clear()
+        self._grp_drag = None
+        self._grp_pan_x = 0.0
+        self._grp_pan_y = 0.0
+        self._draw_groupings_graph()
+        self.status.set("Group layout reset.")
 
     def _clear_groupings(self):
         self._stop_groupings_timers()
         self._grp_groups = []
         self._grp_names = {}
+        self._grp_offsets.clear()
+        self._grp_drag = None
         self._grp_selected_idx = None
         self._grp_swap_src = None
         self._grp_summary_lbl.configure(text="")
@@ -3267,6 +3331,8 @@ class AttendanceApp(tk.Tk):
             pool, num, mode=mode, balance=self._grp_balance_var.get()
         )
         self._grp_names = {}
+        self._grp_offsets.clear()
+        self._grp_drag = None
         self._grp_selected_idx = None
         self._grp_swap_src = None
         sizes = [len(g) for g in self._grp_groups]
@@ -3357,8 +3423,9 @@ class AttendanceApp(tk.Tk):
             row_offset = (cols - items_in_row) * cell_w / 2.0
             dx = 3.5 * math.sin(phase + k * 1.4) * ease
             dy = 4.5 * math.cos(phase * 0.85 + k * 1.1) * ease
-            cx = origin_x + row_offset + (col_i + 0.5) * cell_w + dx
-            cy = origin_y + (row_i + 0.5) * cell_h + dy
+            ox, oy = self._grp_offsets.get(k, (0.0, 0.0))
+            cx = origin_x + row_offset + (col_i + 0.5) * cell_w + ox * zoom + dx
+            cy = origin_y + (row_i + 0.5) * cell_h + oy * zoom + dy
 
             m = len(grp)
             r = base_r * ease
@@ -3455,7 +3522,7 @@ class AttendanceApp(tk.Tk):
                     )
                 c.tag_bind(m_tag, "<Button-1>", lambda _e, gk=k, gm=mi: self._click_group_member(gk, gm))
 
-            c.tag_bind(tag, "<Button-1>", lambda _e, idx=k: self._select_group_node(idx))
+            c.tag_bind(tag, "<ButtonPress-1>", lambda e, idx=k: self._on_group_drag_start(e, idx))
             c.tag_bind(tag, "<Double-1>", lambda _e, idx=k: self._rename_group(idx))
 
     def _click_group_member(self, group_idx: int, member_idx: int):
@@ -3531,8 +3598,29 @@ class AttendanceApp(tk.Tk):
                 m_lbl.pack(fill="x")
                 m_lbl.bind("<Button-1>", lambda _e, gk=idx, gm=m_i: self._click_group_member(gk, gm))
             for w in (card, inner, hdr, title_lbl, cnt_lbl):
-                w.bind("<Button-1>", lambda _e, k=idx: self._select_group_node(k))
-                w.bind("<Double-1>", lambda _e, k=idx: self._edit_group_modal(k))
+                w.bind("<Button-1>", lambda _e, k=idx: self._on_group_card_click(k))
+                w.bind("<Double-1>", lambda _e, k=idx: self._on_group_card_double_click(k))
+
+    def _on_group_card_click(self, idx: int):
+        if self._grp_card_click_job is not None:
+            try:
+                self.after_cancel(self._grp_card_click_job)
+            except tk.TclError:
+                pass
+        self._grp_card_click_job = self.after(220, lambda: self._run_group_card_select(idx))
+
+    def _run_group_card_select(self, idx: int):
+        self._grp_card_click_job = None
+        self._select_group_node(idx)
+
+    def _on_group_card_double_click(self, idx: int):
+        if self._grp_card_click_job is not None:
+            try:
+                self.after_cancel(self._grp_card_click_job)
+            except tk.TclError:
+                pass
+            self._grp_card_click_job = None
+        self._edit_group_modal(idx)
 
     def _rename_group(self, idx: int):
         self._edit_group_modal(idx)
@@ -3646,9 +3734,12 @@ class AttendanceApp(tk.Tk):
 
     # ================================================================ SETTINGS
     def _build_settings_page(self, page):
-        page.columnconfigure(0, weight=1, uniform="st")
-        page.columnconfigure(1, weight=1, uniform="st")
-        page.rowconfigure(0, weight=1)
+        scroll = ScrollFrame(page, bg=C["bg"])
+        scroll.pack(fill="both", expand=True)
+        body = scroll.inner
+        body.columnconfigure(0, weight=1, uniform="st")
+        body.columnconfigure(1, weight=1, uniform="st")
+        body.rowconfigure(0, weight=1)
 
         self.var_program, self.var_instructor = tk.StringVar(), tk.StringVar()
         self.var_semester, self.var_start = tk.StringVar(), tk.StringVar()
@@ -3666,8 +3757,8 @@ class AttendanceApp(tk.Tk):
             if hint:
                 label(cell, hint, 8, fg="#98A2B3").pack(anchor="w", pady=(3, 0))
 
-        leftcol = tk.Frame(page, bg=C["bg"])
-        leftcol.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        leftcol = tk.Frame(body, bg=C["bg"])
+        leftcol.grid(row=0, column=0, sticky="nsew", padx=(0, 14), pady=(0, 14))
 
         gen = Card(leftcol)
         gen.pack(fill="x", pady=(0, 14))
@@ -3689,7 +3780,7 @@ class AttendanceApp(tk.Tk):
 
         grade = Card(leftcol)
         grade.pack(fill="x")
-        self._section_head(grade.body, "Performance bands", "Thresholds are fractions of 1, e.g. 0.90 = 90%")
+        self._section_head(grade.body, "Performance bands", "Thresholds between 0.50 (50%) and 1.00 (100%)")
         g = tk.Frame(grade.body, bg=C["surface"])
         g.pack(fill="x")
         g.columnconfigure(0, weight=1, uniform="g")
@@ -3701,8 +3792,8 @@ class AttendanceApp(tk.Tk):
         field(g, 2, 0, "Attendance weight", self.var_weight, "Grade = semester % × weight")
         field(g, 2, 1, "Below-threshold label", self.var_risk_lbl)
 
-        rightcol = tk.Frame(page, bg=C["bg"])
-        rightcol.grid(row=0, column=1, sticky="nsew")
+        rightcol = tk.Frame(body, bg=C["bg"])
+        rightcol.grid(row=0, column=1, sticky="nsew", padx=(0, 8), pady=(0, 14))
         terms = Card(rightcol)
         terms.pack(fill="both", expand=True)
         self._section_head(
@@ -3810,8 +3901,16 @@ class AttendanceApp(tk.Tk):
             s.program, s.instructor = self.var_program.get().strip(), self.var_instructor.get().strip()
             s.semester = self.var_semester.get().strip()
             s.classes_start = datetime.strptime(self.var_start.get().strip(), "%Y-%m-%d").date()
-            s.excellent_threshold = float(self.var_exc.get())
-            s.satisfactory_threshold = float(self.var_sat.get())
+            exc = float(self.var_exc.get())
+            sat = float(self.var_sat.get())
+            if not (0.50 <= sat <= exc <= 1.00):
+                messagebox.showerror(
+                    "Thresholds",
+                    "Thresholds must be between 0.50 (50%) and 1.00 (100%), with Satisfactory ≤ Excellent.",
+                )
+                return
+            s.excellent_threshold = exc
+            s.satisfactory_threshold = sat
             s.excellent_label = self.var_exc_lbl.get().strip() or "Excellent"
             s.satisfactory_label = self.var_sat_lbl.get().strip() or "Satisfactory"
             s.atrisk_label = self.var_risk_lbl.get().strip() or "At Risk"
