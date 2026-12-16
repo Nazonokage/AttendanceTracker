@@ -405,6 +405,14 @@ class Settings:
             return self.satisfactory_label
         return self.atrisk_label
 
+    def clamp_pct(self, pct: Optional[float]) -> Optional[float]:
+        """Clamp a percentage between satisfactory_threshold (floor) and excellent_threshold (ceiling)."""
+        if pct is None:
+            return None
+        low = min(self.satisfactory_threshold, self.excellent_threshold)
+        high = max(self.satisfactory_threshold, self.excellent_threshold)
+        return max(low, min(pct, high))
+
     def to_dict(self) -> dict:
         return {
             "program": self.program,

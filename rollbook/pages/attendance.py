@@ -372,9 +372,7 @@ class AttendancePageMixin:
         return max(0.0, min(1.0, (pct - low) / (high - low)))
 
     def _display_pct(self, pct: Optional[float]) -> Optional[float]:
-        if pct is None:
-            return None
-        return min(pct, self.project.settings.excellent_threshold)
+        return self.project.settings.clamp_pct(pct)
 
     def _paint_att(self):
         sub, sess = self._current_subject(), self._current_session()
