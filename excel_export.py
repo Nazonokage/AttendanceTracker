@@ -259,8 +259,10 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
             len(sub.students),
         ]
         for t in s.terms:
-            values.append(avgs.get(t.name))
-        values.append(avgs.get("SEMESTER"))
+            v = avgs.get(t.name)
+            values.append(min(v, s.excellent_threshold) if v is not None else None)
+        sem_v = avgs.get("SEMESTER")
+        values.append(min(sem_v, s.excellent_threshold) if sem_v is not None else None)
         values.append(counts.get(s.excellent_label, 0))
         values.append(counts.get(s.satisfactory_label, 0))
         values.append(counts.get(s.atrisk_label, 0))
@@ -292,7 +294,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
         for sub in project.subjects:
             a = project.class_term_averages(sub).get(t.name)
             if a is not None:
-                vals.append(a)
+                vals.append(min(a, s.excellent_threshold))
         avg = sum(vals) / len(vals) if vals else None
         cell = ws.cell(avg_row, col, avg if avg is not None else "")
         cell.border = THIN
@@ -306,7 +308,7 @@ def _write_overview(wb: Workbook, project: AttendanceProject):
     for sub in project.subjects:
         a = project.class_term_averages(sub).get("SEMESTER")
         if a is not None:
-            vals.append(a)
+            vals.append(min(a, s.excellent_threshold))
     avg = sum(vals) / len(vals) if vals else None
     cell = ws.cell(avg_row, sem_col, avg if avg is not None else "")
     cell.border = THIN
@@ -512,11 +514,11 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
             if use_formulas:
                 val = (
                     f'=IF(COUNTIFS({sess_term_range},{col_ltr}$10,{sess_held_range},1)=0,"",'
-                    f'SUMIF({sess_term_range},{col_ltr}$10,{row_marks_range})/'
-                    f'COUNTIFS({sess_term_range},{col_ltr}$10,{sess_held_range},1))'
+                    f'MIN(Settings!$B${exc_row},SUMIF({sess_term_range},{col_ltr}$10,{row_marks_range})/'
+                    f'COUNTIFS({sess_term_range},{col_ltr}$10,{sess_held_range},1)))'
                 )
             else:
-                val = pct if pct is not None else ""
+                val = min(pct, s.excellent_threshold) if pct is not None else ""
             cell = ws.cell(row, col, val)
             cell.border = THIN
             cell.alignment = CENTER
@@ -538,8 +540,8 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         ws.cell(row, th_col, f"=COUNTIF({sess_held_range},1)" if use_formulas else stats["total_held"]).border = THIN
         ws.cell(row, th_col).alignment = CENTER
 
-        sem_val = f'=IF({th_ltr}{row}=0,"",{tp_ltr}{row}/{th_ltr}{row})' if use_formulas else (
-            stats["semester_pct"] if stats["semester_pct"] is not None else ""
+        sem_val = f'=IF({th_ltr}{row}=0,"",MIN(Settings!$B${exc_row},{tp_ltr}{row}/{th_ltr}{row}))' if use_formulas else (
+            min(stats["semester_pct"], s.excellent_threshold) if stats["semester_pct"] is not None else ""
         )
         cell = ws.cell(row, sem_col, sem_val)
         cell.border = THIN
@@ -600,7 +602,7 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
             val = f'=IF(COUNT({col_ltr}{first_student_row}:{col_ltr}{last_student_row})=0,"",AVERAGE({col_ltr}{first_student_row}:{col_ltr}{last_student_row}))'
         else:
             pct = avgs.get(t.name)
-            val = pct if pct is not None else ""
+            val = min(pct, s.excellent_threshold) if pct is not None else ""
         cell = ws.cell(avg_row, col, val)
         cell.font = Font(name="Arial", bold=True)
         cell.border = THIN
@@ -612,7 +614,7 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         sem_avg_val = f'=IF(COUNT({sem_ltr}{first_student_row}:{sem_ltr}{last_student_row})=0,"",AVERAGE({sem_ltr}{first_student_row}:{sem_ltr}{last_student_row}))'
     else:
         pct = avgs.get("SEMESTER")
-        sem_avg_val = pct if pct is not None else ""
+        sem_avg_val = min(pct, s.excellent_threshold) if pct is not None else ""
     cell = ws.cell(avg_row, sem_col, sem_avg_val)
     cell.font = Font(name="Arial", bold=True)
     cell.border = THIN
