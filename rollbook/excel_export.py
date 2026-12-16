@@ -14,7 +14,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.formatting.rule import FormulaRule, CellIsRule
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from models import (
+from .models import (
     AttendanceProject, NoClassRange, Session, Settings, Student, Subject, Term,
     _parse_date, parse_student_name,
 )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Dict, List, Optional, Tuple
 
-from ui_kit import Btn, Card, Pill, ScrollFrame, C, TONES, font, label
+from .ui_kit import Btn, Card, Pill, ScrollFrame, C, TONES, font, label
 
 # (topic_key, sidebar_title, badge_or_icon, subtitle, sections)
 # Each section: (heading, [(kind, text), ...]) where kind in ("p", "bullet", "tip", "code")

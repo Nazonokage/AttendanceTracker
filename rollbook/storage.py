@@ -7,14 +7,14 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from models import AttendanceProject, default_project
+from .models import AttendanceProject, default_project
 
 
 def _resolve_db_path() -> Path:
     if getattr(sys, "frozen", False):
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Rollbook"
         return base / "rollbook.db"
-    return Path(__file__).with_name("rollbook.db")
+    return Path(__file__).resolve().parent.parent / "rollbook.db"
 
 
 DB_PATH = _resolve_db_path()

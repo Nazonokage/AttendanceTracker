@@ -1,78 +1,112 @@
-# College Attendance & Performance Tracker
+# Rollbook — College Attendance & Performance Tracker
 
-Flexible desktop attendance system focused on **term-based performance percentages**.
-
-## Why this exists
-
-The spreadsheet you shared calculates:
-
-- Attendance **% per term** (PRELIM / MIDTERM / PREFINAL / FINAL …)
-- **Semester %**
-- **Status bands** (Excellent / Satisfactory / At Risk)
-- Attendance **grade** (semester % × weight, default 10%)
-
-This app keeps that model but makes the terms, holidays, subjects, and thresholds fully editable, then exports a clean multi-sheet Excel workbook.
+A desktop attendance and classroom management app built with Python and Tkinter, focused on **term-based performance percentages**, live class tracking, and clean multi-sheet Excel reporting.
 
 ## Features
 
-| Feature | Description |
-|---------|-------------|
-| **Flexible terms** | Add / rename / re-date any number of terms. Sessions auto-assign to the first term whose end date is ≥ session date. |
-| **No-class dates** | Holidays / suspensions / breaks – skipped when schedules are generated. |
-| **Subjects & students** | Multiple subjects, fixed year-level choices, individually timed weekly meetings, student lists, bulk import from `.txt`. |
-| **Attendance grid** | Auto-selects today's session (`datetime.now()`), manual `◀`/`▶` or `Today` navigation, one-click Present (`1`) / Late (`0.5`) / Absent (`0`) / blank, live semester %. |
-| **Seating randomizer** | Custom seat groups and row sizes (for example `3+3, 5+4, 4+4, 5+5`), saved per subject, plus **Randomize seats**, **Pin**, **Swap seats**, **Auto-fill**, **Flip view**, unseated roster, and activity log. |
-| **User guide (`F1`)** | Press `F1` anywhere (or click **User Guide** in the sidebar / Help menu) for context-sensitive guides and shortcuts. |
-| **Overview / Preview** | Class averages per term, status counts, per-student breakdown. |
-| **Excel preview & export** | In-app multi-sheet **Excel Preview** before exporting Overview + Settings + No-Class Dates + one sheet per subject. |
-| **JSON save/load** | Keep working projects between sessions. |
+| Area | Capabilities |
+|------|-------------|
+| **Flexible Terms & Grading** | Configure any number of terms (`PRELIM`, `MIDTERM`, `PREFINAL`, `FINAL`, etc.) with inclusive end dates, custom status thresholds (`Excellent` / `Satisfactory` / `At Risk`), and attendance grade weight. |
+| **Subjects & Roster** | Manage multiple classes with year-level choices, multiple weekly meeting times, bulk student paste/import (`.txt`), inline editing, column sorting/reordering, and a **Trash bin** for recovery. |
+| **Attendance Roll** | Auto-selects the scheduled class by time and today's session, supports one-click **Present (`1`) / Late (`0.5`) / Absent (`0`)** or clear, custom session dates, daily view, and a **Recitation Picker**. |
+| **Seating Chart & Randomizer** | Per-subject custom seat groups and row layouts (e.g. `3+3, 5+4`), **Pin** seats, **Swap seats**, **Auto-fill**, **Randomize all / empty**, **Flip view**, unseated roster tracker, and activity log. |
+| **Visual Groupings** | Interactive random group generator with pan/zoom/drag graph view, group cards, manual member editing, and clipboard copy. |
+| **No-Class Dates** | Track holidays, suspensions, and breaks so schedule generation skips them automatically. |
+| **Overview & Excel** | Class KPI averages, per-student term breakdown, in-app multi-sheet **Excel Preview**, **Export Excel** (`.xlsx`), and **Import Excel** (`.xlsx`). |
+| **Persistence & Theme** | Auto-saves to `rollbook.db` (SQLite), supports JSON project save/load, light/dark mode toggle, and a built-in `F1` **User Guide**. |
 
-## Run
+## Quick Start
 
 ```bash
 pip install -r requirements.txt
 python app.py
 ```
 
-(Requires Python 3.9+ with Tkinter – on Debian/Ubuntu: `sudo apt install python3-tk`)
+> Requires Python 3.9+ with Tkinter (on Debian/Ubuntu: `sudo apt install python3-tk`).
 
-## Typical workflow
+## Typical Workflow
 
-1. **Settings** – set program, instructor, semester, classes-start date, terms & end dates, thresholds, attendance weight. Click **Apply Settings**.
-2. **Subjects & Students** – add subjects, then add one weekly meeting row per class time using the day and time dropdowns; paste a newline-separated roster or add/import students afterward. Edit any student's name or ID from the roster.
-3. **No-Class Dates** – enter holidays / breaks, then **Apply & Regenerate Schedules**.
-4. **Attendance** – pick subject + session, mark present/absent. Status and % update automatically.
-5. **Seating** (optional) – assign seats manually, pin specific seats you want fixed, and click **Randomize seats** (or **Randomize empty**) to shuffle the rest.
-6. **Overview** – review class averages and per-student term performance.
-7. **Preview & Export Excel** – click **Preview Excel** (or **File → Preview Excel…**) to inspect every sheet in-app, then **Export Excel** to save the `.xlsx` file.
-8. **Need help?** – press `F1` anytime to open the built-in User Guide.
-
-## How term % is calculated
-
-```
-Term %     = earned_in_term / sessions_held_in_term   (Present=1, Late=0.5, Absent=0)
-Semester % = total_earned   / total_sessions_held
-Status     = Excellent if Sem% ≥ excellent_threshold
-             Satisfactory if Sem% ≥ satisfactory_threshold
-             else At Risk
-Attendance grade = Semester % × attendance_weight
+```mermaid
+flowchart LR
+    Start(["Launch Rollbook"]) --> Load["Load rollbook.db"]
+    Load --> HasData{"Has student<br/>records?"}
+    HasData -- "No" --> Classlist["Class list<br/>Add subjects & students"]
+    HasData -- "Yes" --> Attendance["Attendance<br/>Mark Present / Late / Absent"]
+    Classlist --> Holidays["Holidays<br/>Set no-class dates"]
+    Holidays --> Attendance
+    Attendance --> Optional["Seating & Groupings<br/>Arrange seats & teams"]
+    Attendance --> Overview["Overview<br/>KPIs & term %"]
+    Optional --> Overview
+    Overview --> Export["Preview & Export Excel<br/>.xlsx workbook"]
 ```
 
-A session counts as “held” once at least one student has a 1 or 0 recorded for it.
+1. **Settings** — Set program, instructor, semester, classes-start date, terms & end dates, thresholds, and attendance weight, then click **Apply Settings**.
+2. **Class list** — Add subjects with weekly meeting rows, then add, paste, or import your student roster.
+3. **Holidays** — Add no-class dates or breaks, then regenerate schedules.
+4. **Attendance** — Pick a class and session to mark Present / Late / Absent; term and semester percentages update live.
+5. **Seating & Groupings** *(optional)* — Arrange or randomize classroom seats and generate student groups.
+6. **Overview & Excel** — Review class standing, open **Preview Excel** to inspect sheets in-app, and **Export Excel** to save `.xlsx`.
 
-## Interface
+## Architecture
 
-- Sidebar navigation, one global **Class** picker in the header, flat card layout, colour-coded status pills.
-- Attendance is one-click **Present / Late (0.5) / Absent** buttons per student (click again to clear), with a live progress bar.
-- Every "add" / "edit" action (subject, student, term, no-class date) opens **one modal with all its fields together** – subject forms can add multiple weekly meeting rows with dropdown time choices, and student forms accept names pasted one per line; validation errors show inline, Enter saves, Esc cancels.
-- Changes are saved to `rollbook.db` immediately.
+Rollbook uses a **modular mixin + layered core** architecture so each UI page stays isolated while sharing common table, sorting, and persistence primitives:
 
-## Files
+```mermaid
+flowchart TD
+    Entry["app.py<br/>AttendanceApp Shell & Navigation"] --> Pages["rollbook/pages/<br/>Page Mixins"]
+    Pages --> Shared["shared.py<br/>Treeview, Sorting, Headers, Tooltips"]
+    Pages --> PageList["attendance · overview · classlist<br/>holidays · seating · groupings · settings"]
+    Entry --> Dialogs["rollbook/excel_preview.py & guide.py<br/>Preview & F1 Help Dialogs"]
+    PageList --> UIKit["rollbook/ui_kit.py<br/>Theme Tokens, Widgets, Modal Forms"]
+    PageList --> Models["rollbook/models.py<br/>Data Models, Schedules, Term Math"]
+    Entry --> Storage["rollbook/storage.py<br/>SQLite Persistence"]
+    Storage --> DB[("rollbook.db")]
+    Entry --> Excel["rollbook/excel_export.py<br/>openpyxl Import & Export"]
+    Excel --> Models
+    Dialogs --> Excel
+    Dialogs --> UIKit
+```
 
-- `app.py` – Tkinter GUI (pages)
-- `guide.py` – F1 interactive User Guide dialog
-- `excel_preview.py` – in-app multi-sheet Excel workbook preview
-- `ui_kit.py` – theme, widgets and the combined-field modal form
-- `models.py` – data model + performance math
-- `excel_export.py` – openpyxl exporter
-- `requirements.txt` – openpyxl
+- **Entrypoint (`app.py`)** — Composes `AttendanceApp` from the page mixins, builds the sidebar/menu shell, handles theme switching, and routes first-run/empty projects to **Class list** or active rosters to **Attendance**.
+- **Page Mixins (`rollbook/pages/`)** — Each tab is a self-contained mixin; `shared.py` centralizes Treeview setup, column visibility/drag/resize, sorting, and tooltips (DRY).
+- **Domain & Persistence (`rollbook/models.py`, `rollbook/storage.py`)** — Holds `AttendanceProject`, `Settings`, `Subject`, `Student`, `Session`, schedule generation, term percentage math, and SQLite JSON storage.
+- **UI & Reporting (`rollbook/ui_kit.py`, `excel_export.py`, `excel_preview.py`, `guide.py`)** — Provides light/dark theme tokens, reusable widgets, multi-sheet `.xlsx` import/export/preview, and the `F1` User Guide.
+
+## Term Performance Math
+
+```text
+Term %           = earned_in_term / sessions_held_in_term   (Present = 1, Late = 0.5, Absent = 0)
+Semester %       = total_earned / total_sessions_held
+Status           = Excellent if Sem % >= excellent_threshold
+                   Satisfactory if Sem % >= satisfactory_threshold
+                   else At Risk
+Attendance Grade = Semester % * attendance_weight
+```
+
+A session counts as held once at least one student has a mark recorded for it.
+
+## Project Structure
+
+```text
+attendance_app/
+├── app.py                     # Application entrypoint & main window shell
+├── requirements.txt           # Python dependencies (openpyxl)
+├── Rollbook.spec              # PyInstaller build spec
+├── assets/                    # App icons and logo assets
+└── rollbook/
+    ├── models.py              # Data models, schedule generation, performance math
+    ├── storage.py             # SQLite persistence (rollbook.db)
+    ├── ui_kit.py              # Theme palette, reusable widgets, modal forms
+    ├── excel_export.py        # Multi-sheet openpyxl exporter & importer
+    ├── excel_preview.py       # In-app Excel workbook preview dialog
+    ├── guide.py               # F1 interactive User Guide dialog
+    └── pages/
+        ├── shared.py          # Shared Treeview, sorting, header, & tooltip helpers
+        ├── attendance.py      # Attendance roll, sessions, recitation & daily view
+        ├── overview.py        # KPI cards & term performance breakdown
+        ├── classlist.py       # Subjects, students, trash bin & auto-class picker
+        ├── holidays.py        # No-class dates management
+        ├── seating.py         # Seating grid, layout editor & randomizer
+        ├── groupings.py       # Interactive visual groupings workspace
+        └── settings.py        # Terms, thresholds, grading & appearance
+```
