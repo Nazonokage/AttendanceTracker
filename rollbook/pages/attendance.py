@@ -29,6 +29,7 @@ from ..ui_kit import (
     ScrollFrame,
     Toggle,
     ask_form,
+    blend_hex,
     font,
     label,
 )
@@ -334,16 +335,32 @@ class AttendancePageMixin:
             return
         for display_i, i in enumerate(matched_indices):
             st = sub.students[i]
-            row = tk.Frame(inner, bg=C["surface"])
+            base_bg = C["surface"]
+            hover_bg = C["row_hover"]
+            row = tk.Frame(inner, bg=base_bg)
             row.pack(fill="x")
             self._att_columns(row)
-            label(row, str(display_i + 1), 10, fg=C["muted"], anchor="center").grid(row=0, column=0, sticky="ew", pady=9)
+            hover_targets = [row]
+            num_lbl = label(row, str(display_i + 1), 10, fg=C["muted"], anchor="center", bg=base_bg)
+            num_lbl.grid(row=0, column=0, sticky="ew", pady=9)
+            hover_targets.append(num_lbl)
             first, last = self._student_name_parts(st)
             name_parts = {"first_name": first, "last_name": last}
+            tip_text = (
+                f"{st.highlight}: {st.note}"
+                if (st.highlight and st.note)
+                else (st.highlight or st.note)
+            )
             for idx, key in enumerate(self._attendance_name_order):
                 col = 1 if idx == 0 else 3
-                label(row, name_parts[key], 11).grid(row=0, column=col, sticky="w", padx=6)
-            seg = tk.Frame(row, bg=C["surface"])
+                name_box = tk.Frame(row, bg=base_bg)
+                name_box.grid(row=0, column=col, sticky="w", padx=6)
+                name_lbl = label(name_box, name_parts[key], 11, bg=base_bg)
+                name_lbl.pack(side="left")
+                hover_targets.extend((name_box, name_lbl))
+                if tip_text:
+                    self._attach_tooltip(name_lbl, tip_text)
+            seg = tk.Frame(row, bg=base_bg)
             seg.grid(row=0, column=4, sticky="w", padx=6)
             tp = Toggle(seg, "Present", lambda i=i: self._toggle(i, 1), "ok", width=7)
             tl = Toggle(seg, "Late", lambda i=i: self._toggle(i, 0.5), "mid", width=6)
@@ -351,15 +368,81 @@ class AttendancePageMixin:
             tp.pack(side="left")
             tl.pack(side="left", padx=(5, 0))
             ta.pack(side="left", padx=(5, 0))
-            pct = label(row, "—", 10, True, anchor="e")
+            pct = label(row, "—", 10, True, anchor="e", bg=base_bg)
             pct.grid(row=0, column=5, sticky="e", padx=(10, 6))
             meter = Meter(row, width=100)
             meter.grid(row=0, column=6, sticky="w", padx=6)
             pill = Pill(row)
             pill.grid(row=0, column=7, sticky="w", padx=6)
+            hover_targets.extend((seg, pct, meter))
+            self._bind_att_row_hover(row, hover_targets, base_bg, hover_bg)
+            self._bind_att_row_context_menu(row, i)
             tk.Frame(inner, bg=C["border"], height=1).pack(fill="x")
             self._att_rows.append(dict(student_idx=i, tp=tp, tl=tl, ta=ta, pct=pct, meter=meter, pill=pill))
         self._paint_att()
+
+    def _bind_att_row_context_menu(self, widget, student_idx: int):
+        widget.bind(
+            "<Button-3>",
+            lambda e, i=student_idx: self._open_student_context_menu(i, e.x_root, e.y_root),
+            add="+",
+        )
+        for child in widget.winfo_children():
+            self._bind_att_row_context_menu(child, student_idx)
+
+    def _bind_att_row_hover(self, row: tk.Frame, targets: list, base_bg: str, hover_bg: str):
+        """Smoothly animate row background on hover across child widgets."""
+        state = {"t": 0.0, "target": 0.0, "job": None}
+
+        def is_inside(widget) -> bool:
+            while widget is not None:
+                if widget is row:
+                    return True
+                widget = getattr(widget, "master", None)
+            return False
+
+        def step_anim():
+            state["job"] = None
+            if not row.winfo_exists():
+                return
+            t, target = state["t"], state["target"]
+            delta = 0.2 if target > t else -0.2
+            next_t = max(0.0, min(1.0, t + delta))
+            if abs(target - next_t) < 0.05:
+                next_t = target
+            state["t"] = next_t
+            color = blend_hex(base_bg, hover_bg, next_t)
+            for w in targets:
+                if w.winfo_exists() and not getattr(w, "_over", False):
+                    w.configure(bg=color)
+            if next_t != target:
+                state["job"] = self.after(16, step_anim)
+
+        def set_target(val: float):
+            if state["target"] == val:
+                return
+            state["target"] = val
+            if state["job"] is None:
+                state["job"] = self.after(1, step_anim)
+
+        def on_enter(_e):
+            set_target(1.0)
+
+        def on_leave(e):
+            try:
+                under = row.winfo_containing(e.x_root, e.y_root)
+            except tk.TclError:
+                under = None
+            if not is_inside(under):
+                set_target(0.0)
+
+        def bind_tree(widget):
+            widget.bind("<Enter>", on_enter, add="+")
+            widget.bind("<Leave>", on_leave, add="+")
+            for child in widget.winfo_children():
+                bind_tree(child)
+
+        bind_tree(row)
 
     def _threshold_meter_frac(self, pct: Optional[float]) -> float:
         if pct is None:
@@ -368,8 +451,10 @@ class AttendancePageMixin:
         low = min(s.satisfactory_threshold, s.excellent_threshold)
         high = max(s.satisfactory_threshold, s.excellent_threshold)
         if high <= low:
-            return max(0.0, min(1.0, pct))
-        return max(0.0, min(1.0, (pct - low) / (high - low)))
+            frac = max(0.0, min(1.0, pct))
+        else:
+            frac = max(0.0, min(1.0, (pct - low) / (high - low)))
+        return max(0.08, frac)
 
     def _display_pct(self, pct: Optional[float]) -> Optional[float]:
         return self.project.settings.clamp_pct(pct)

@@ -108,6 +108,7 @@ class OverviewPageMixin:
         ov_stud_head.pack(fill="x", pady=(14, 8))
         label(ov_stud_head, f"  {sub.name}", 11, True).pack(side="left")
         tree = self._tree(self.ov_students_host, cols, widths, name_col=(1, 2), table_key="overview_students")
+        tree._row_tooltips = {}
         self._pack_table_controls(ov_stud_head, lambda t=tree: t)
         self._bind_student_table(tree, "overview")
         tree.tag_configure("risk", background=TONES["risk"][0], foreground=TONES["risk"][1])
@@ -122,7 +123,29 @@ class OverviewPageMixin:
             g = stats["attendance_grade"]
             row.append(f"{g:.3f}" if g is not None else "—")
             row.append(stats["status"] or "—")
-            tree.insert("", tk.END, values=row, tags=("risk",) if self._tone(stats["status"]) == "risk" else ())
+            if st.highlight and st.note:
+                tree._row_tooltips[str(i)] = f"{st.highlight}: {st.note}"
+            elif st.highlight or st.note:
+                tree._row_tooltips[str(i)] = st.highlight or st.note
+            tree.insert(
+                "",
+                tk.END,
+                iid=str(i),
+                values=row,
+                tags=("risk",) if self._tone(stats["status"]) == "risk" else (),
+            )
+
+        def on_ov_right_click(event, tv=tree):
+            if tv.identify_region(event.x, event.y) not in ("cell", "tree"):
+                return
+            iid = tv.identify_row(event.y)
+            if not iid:
+                return
+            tv.selection_set(iid)
+            tv.focus(iid)
+            self._open_student_context_menu(int(iid), event.x_root, event.y_root)
+
+        tree.bind("<Button-3>", on_ov_right_click, add="+")
 
         # all-subjects table
         if len(self.project.subjects) > 1:

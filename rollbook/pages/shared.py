@@ -29,6 +29,7 @@ from ..ui_kit import (
     ScrollFrame,
     Toggle,
     ask_form,
+    blend_hex,
     font,
     label,
 )
@@ -75,6 +76,7 @@ class SharedHelpersMixin:
         self._apply_table_column_visibility(tree)
         self._bind_tree_column_resize(tree)
         self._bind_tree_column_drag(tree)
+        self._bind_tree_row_hover(tree)
         vsb.pack(side="right", fill="y")
         tree.pack(side="left", fill="both", expand=True)
         return tree
@@ -301,6 +303,107 @@ class SharedHelpersMixin:
             for col, skey in (("First name", "first_name"), ("Last name", "last_name")):
                 tree.heading(col, text=self._sort_heading(skey, col), command=lambda k=skey: self._sort_students_by(k))
         tree.bind("<Motion>", lambda e: self._student_tree_hover(tree, e), add="+")
+
+    def _bind_tree_row_hover(self, tree: ttk.Treeview):
+        """Smoothly highlight Treeview rows on hover and show optional row tooltips."""
+        tree.tag_configure("_hover", background=C["row_hover"])
+        state = {"hovered": None, "anim_job": None, "tip_job": None, "tip_win": None}
+
+        def hide_tip():
+            if state["tip_job"] is not None:
+                try:
+                    self.after_cancel(state["tip_job"])
+                except tk.TclError:
+                    pass
+                state["tip_job"] = None
+            if state["tip_win"] is not None:
+                try:
+                    state["tip_win"].destroy()
+                except tk.TclError:
+                    pass
+                state["tip_win"] = None
+
+        def cancel_anim():
+            if state["anim_job"] is not None:
+                try:
+                    self.after_cancel(state["anim_job"])
+                except tk.TclError:
+                    pass
+                state["anim_job"] = None
+
+        def set_row_hover_tag(iid: Optional[str], on: bool):
+            if not iid or not tree.winfo_exists() or not tree.exists(iid):
+                return
+            tags = [t for t in tree.item(iid, "tags") if t != "_hover"]
+            if on:
+                tags.append("_hover")
+            tree.item(iid, tags=tuple(tags))
+
+        def animate_hover(step: int = 1, steps: int = 5):
+            state["anim_job"] = None
+            if not tree.winfo_exists() or not state["hovered"]:
+                return
+            color = blend_hex(C["surface"], C["row_hover"], step / steps)
+            tree.tag_configure("_hover", background=color)
+            if step < steps:
+                state["anim_job"] = self.after(16, lambda s=step + 1: animate_hover(s, steps))
+
+        def show_tip(iid: str, x_root: int, y_root: int):
+            state["tip_job"] = None
+            if not tree.winfo_exists() or state["hovered"] != iid:
+                return
+            tips = getattr(tree, "_row_tooltips", None)
+            text = tips.get(iid) if tips else None
+            if not text:
+                return
+            tip = tk.Toplevel(self)
+            tip.wm_overrideredirect(True)
+            tip.wm_geometry(f"+{x_root + 12}+{y_root + 14}")
+            tk.Label(
+                tip,
+                text=text,
+                bg=C["side"],
+                fg="white",
+                font=font(8),
+                padx=8,
+                pady=4,
+                relief="solid",
+                bd=1,
+                highlightthickness=0,
+            ).pack()
+            state["tip_win"] = tip
+
+        def on_motion(event):
+            region = tree.identify_region(event.x, event.y)
+            iid = tree.identify_row(event.y) if region in ("cell", "tree") else ""
+            if iid == (state["hovered"] or ""):
+                return
+            hide_tip()
+            cancel_anim()
+            if state["hovered"]:
+                set_row_hover_tag(state["hovered"], False)
+            state["hovered"] = iid or None
+            if iid:
+                tree.tag_configure("_hover", background=C["surface"])
+                set_row_hover_tag(iid, True)
+                animate_hover(1, 5)
+                tips = getattr(tree, "_row_tooltips", None)
+                if tips and iid in tips:
+                    self.status.set(tips[iid])
+                    state["tip_job"] = self.after(
+                        320, lambda r=iid, xr=event.x_root, yr=event.y_root: show_tip(r, xr, yr)
+                    )
+
+        def on_leave(_event):
+            hide_tip()
+            cancel_anim()
+            if state["hovered"]:
+                set_row_hover_tag(state["hovered"], False)
+                state["hovered"] = None
+
+        tree.bind("<Motion>", on_motion, add="+")
+        tree.bind("<Leave>", on_leave, add="+")
+        tree.bind("<ButtonPress-1>", lambda _e: hide_tip(), add="+")
 
     def _student_tree_hover(self, tree: ttk.Treeview, event):
         if tree.identify_region(event.x, event.y) != "heading":

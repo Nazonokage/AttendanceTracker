@@ -90,6 +90,7 @@ class ClasslistPageMixin:
         )
         self._bind_student_table(self.stud_tree, "classlist")
         self.stud_tree.bind("<Double-1>", lambda _e: self._edit_student(), add="+")
+        self.stud_tree.bind("<Button-3>", self._on_stud_tree_right_click, add="+")
         bar = tk.Frame(right.body, bg=C["surface"])
         bar.pack(fill="x", pady=(12, 0))
         Btn(bar, "Edit", self._edit_student).pack(side="left")
@@ -245,6 +246,7 @@ class ClasslistPageMixin:
 
     def _load_students_for_current(self):
         self.stud_tree.delete(*self.stud_tree.get_children())
+        self.stud_tree._row_tooltips = {}
         sub = self._current_subject()
         if self.stud_sub:
             self.stud_sub.configure(text=sub.name if sub else "Add a subject first")
@@ -263,6 +265,10 @@ class ClasslistPageMixin:
             st = sub.students[i]
             first, last = self._student_name_parts(st)
             added = st.added_on.isoformat() if st.added_on else "—"
+            if st.highlight and st.note:
+                self.stud_tree._row_tooltips[str(i)] = f"{st.highlight}: {st.note}"
+            elif st.highlight or st.note:
+                self.stud_tree._row_tooltips[str(i)] = st.highlight or st.note
             self.stud_tree.insert("", tk.END, iid=str(i), values=(display_i + 1, st.id or "", last, first, added))
 
     def _after_roster_change(self):
@@ -417,6 +423,12 @@ class ClasslistPageMixin:
                 dict(key="first", label="First name", required=True, value=first, group="a", width=22),
                 dict(key="last", label="Last name", required=True, value=last, group="a", width=22),
                 dict(key="id", label="ID / number", value=(st.id or "") if st else "", group="a", hint="Optional"),
+                dict(key="highlight", label="Tag / highlight", kind="choice",
+                     choices=["", "Late Enrollee", "Flagged", "Special Note"],
+                     value=(st.highlight if st else ""), group="b", width=18,
+                     hint="Optional badge (e.g. Late Enrollee)"),
+                dict(key="note", label="Comment / note", value=(st.note if st else ""),
+                     group="b", width=34, hint="Optional note shown on hover"),
             ],
             submit="Save changes" if st else "Add student",
         )
@@ -435,7 +447,17 @@ class ClasslistPageMixin:
             first = capitalize_name(res["first"])
             last = capitalize_name(res["last"])
             full_name = f"{first} {last}".strip()
-            sub.students.append(Student(name=full_name, first_name=first, last_name=last, id=res["id"] or None, added_on=datetime.now().date()))
+            sub.students.append(
+                Student(
+                    name=full_name,
+                    first_name=first,
+                    last_name=last,
+                    id=res["id"] or None,
+                    added_on=datetime.now().date(),
+                    highlight=res["highlight"],
+                    note=res["note"],
+                )
+            )
             self._after_roster_change()
             self.status.set(f"Added {full_name}.")
 
@@ -463,9 +485,84 @@ class ClasslistPageMixin:
         self._after_roster_change()
         self.status.set(f"Added {len(res['names'])} students to {sub.name}.")
 
-    def _edit_student(self):
-        sub, idx = self._current_subject(), self._selected_student_idx()
-        if not sub or idx is None:
+    def _on_stud_tree_right_click(self, event):
+        if self.stud_tree.identify_region(event.x, event.y) not in ("cell", "tree"):
+            return
+        iid = self.stud_tree.identify_row(event.y)
+        if not iid:
+            return
+        self.stud_tree.selection_set(iid)
+        self.stud_tree.focus(iid)
+        self._open_student_context_menu(int(iid), event.x_root, event.y_root)
+
+    def _open_student_context_menu(self, idx: int, x_root: int, y_root: int):
+        sub = self._current_subject()
+        if not sub or not (0 <= idx < len(sub.students)):
+            return
+        st = sub.students[idx]
+        menu = tk.Menu(self, tearoff=0)
+        has_note = bool(st.highlight or st.note)
+        menu.add_command(
+            label="Edit comment / tag…" if has_note else "Add comment / tag…",
+            command=lambda i=idx: self._edit_student_comment(i),
+        )
+        menu.add_command(label="Edit student…", command=lambda i=idx: self._edit_student(i))
+        if has_note:
+            menu.add_separator()
+            menu.add_command(label="Clear comment & tag", command=lambda i=idx: self._clear_student_comment(i))
+        try:
+            menu.tk_popup(x_root, y_root)
+        finally:
+            menu.grab_release()
+
+    def _edit_student_comment(self, idx: int):
+        sub = self._current_subject()
+        if not sub or not (0 <= idx < len(sub.students)):
+            return
+        st = sub.students[idx]
+        res = ask_form(
+            self,
+            f"Comment & tag · {st.name}",
+            [
+                dict(
+                    key="highlight",
+                    label="Tag / highlight",
+                    kind="choice",
+                    choices=["", "Late Enrollee", "Flagged", "Special Note"],
+                    value=st.highlight,
+                    width=22,
+                    hint="Optional tag (e.g. Late Enrollee skips pre-enrollment absences)",
+                ),
+                dict(
+                    key="note",
+                    label="Comment / note",
+                    value=st.note,
+                    width=40,
+                    hint="Optional note shown when hovering the comment button",
+                ),
+            ],
+            submit="Save",
+        )
+        if res:
+            st.highlight = res["highlight"]
+            st.note = res["note"]
+            self._after_roster_change()
+            self.status.set(f"Updated note for {st.name}." if (st.highlight or st.note) else f"Cleared note for {st.name}.")
+
+    def _clear_student_comment(self, idx: int):
+        sub = self._current_subject()
+        if not sub or not (0 <= idx < len(sub.students)):
+            return
+        st = sub.students[idx]
+        st.highlight = ""
+        st.note = ""
+        self._after_roster_change()
+        self.status.set(f"Cleared note for {st.name}.")
+
+    def _edit_student(self, idx: Optional[int] = None):
+        sub = self._current_subject()
+        idx = self._selected_student_idx() if idx is None else idx
+        if not sub or idx is None or not (0 <= idx < len(sub.students)):
             return
         st = sub.students[idx]
         res = self._student_form(st)
@@ -474,6 +571,8 @@ class ClasslistPageMixin:
             st.last_name = capitalize_name(res["last"])
             st.name = f"{st.first_name} {st.last_name}".strip()
             st.id = res["id"] or None
+            st.highlight = res["highlight"]
+            st.note = res["note"]
             self._after_roster_change()
 
     def _remove_student(self):

@@ -105,6 +105,8 @@ class Student:
     added_on: Optional[date] = None
     first_name: str = ""
     last_name: str = ""
+    note: str = ""
+    highlight: str = ""
 
     def __post_init__(self):
         first = capitalize_name(self.first_name)
@@ -123,6 +125,8 @@ class Student:
         self.last_name = last
         full = " ".join(p for p in (first, last) if p).strip()
         self.name = full or capitalize_name(self.name)
+        self.note = (self.note or "").strip()
+        self.highlight = (self.highlight or "").strip()
 
     @property
     def last_first_name(self) -> str:
@@ -131,7 +135,15 @@ class Student:
         return self.last_name or self.first_name or self.name
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "first_name": self.first_name, "last_name": self.last_name, "id": self.id, "added_on": _date_str(self.added_on)}
+        return {
+            "name": self.name,
+            "first_name": self.first_name,
+            "last_name": self.last_name,
+            "id": self.id,
+            "added_on": _date_str(self.added_on),
+            "note": self.note,
+            "highlight": self.highlight,
+        }
 
     @classmethod
     def from_dict(cls, data: dict) -> "Student":
@@ -143,6 +155,8 @@ class Student:
             added_on=_parse_date(data.get("added_on")),
             first_name=first,
             last_name=last,
+            note=data.get("note") or data.get("comment") or "",
+            highlight=data.get("highlight") or data.get("tag") or "",
         )
 
 
@@ -564,8 +578,18 @@ class AttendanceProject:
         total_present = 0.0
         total_held = 0
 
+        student = subject.students[student_idx] if 0 <= student_idx < len(subject.students) else None
+        is_late_enrollee = bool(
+            student
+            and student.highlight.strip().lower() == "late enrollee"
+            and student.added_on is not None
+        )
+
         for sess in subject.sessions:
             mark = sess.marks.get(student_idx)
+            # Skip pre-enrollment unmarked sessions for Late Enrollee students.
+            if is_late_enrollee and mark is None and sess.date < student.added_on:
+                continue
             # a session is "held" if the class marked it held OR this student has a mark
             is_held = sess.held or mark is not None
             if not is_held:

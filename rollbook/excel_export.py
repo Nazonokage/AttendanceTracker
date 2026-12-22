@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
 from openpyxl import Workbook, load_workbook
+from openpyxl.comments import Comment
 from openpyxl.styles import (
     Font, Fill, PatternFill, Alignment, Border, Side, NamedStyle, numbers
 )
@@ -505,6 +506,15 @@ def _write_subject_sheet(wb: Workbook, project: AttendanceProject, subject: Subj
         name_cell.border = THIN
         name_cell.font = BLUE_INPUT
         name_cell.fill = YELLOW
+        if student.highlight or student.note:
+            note_parts = []
+            if student.highlight:
+                note_parts.append(f"[{student.highlight}]")
+            if student.note:
+                note_parts.append(student.note)
+            if student.highlight.strip().lower() == "late enrollee" and student.added_on:
+                note_parts.append(f"(Enrolled: {student.added_on.isoformat()})")
+            name_cell.comment = Comment(" ".join(note_parts), "Rollbook")
 
         # term %
         for ti, t in enumerate(s.terms):

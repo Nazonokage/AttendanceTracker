@@ -45,6 +45,9 @@ C = {
     "side_text": "#B8C2D3",
     "danger": "#DC2626",
     "field": "#F1F4F9",
+    "row_hover": "#F1F4FA",
+    "row_flagged": "#FFFBEB",
+    "row_flagged_hover": "#FEF3C7",
 }
 _LIGHT = dict(C)
 _DARK = {
@@ -53,6 +56,7 @@ _DARK = {
     "primary": "#818CF8", "primary_hover": "#6D79EC", "primary_soft": "#30375A",
     "side": "#0B111B", "side_hover": "#172131", "side_active": "#222D43",
     "side_text": "#C0CAD9", "danger": "#F87171", "field": "#202B3B",
+    "row_hover": "#222D3F", "row_flagged": "#282315", "row_flagged_hover": "#332C1A",
 }
 IS_DARK = False
 
@@ -70,6 +74,20 @@ _FAMILY = "TkDefaultFont"
 
 def font(size: int = 10, bold: bool = False):
     return (_FAMILY, size, "bold" if bold else "normal")
+
+
+def blend_hex(c1: str, c2: str, t: float) -> str:
+    """Linearly interpolate between two #RRGGBB hex colors for t in [0, 1]."""
+    t = max(0.0, min(1.0, float(t)))
+    h1, h2 = c1.lstrip("#"), c2.lstrip("#")
+    if len(h1) != 6 or len(h2) != 6:
+        return c2 if t >= 0.5 else c1
+    r1, g1, b1 = int(h1[0:2], 16), int(h1[2:4], 16), int(h1[4:6], 16)
+    r2, g2, b2 = int(h2[0:2], 16), int(h2[2:4], 16), int(h2[4:6], 16)
+    r = round(r1 + (r2 - r1) * t)
+    g = round(g1 + (g2 - g1) * t)
+    b = round(b1 + (b2 - b1) * t)
+    return f"#{r:02X}{g:02X}{b:02X}"
 
 
 def apply_theme(root: tk.Tk, dark: bool = False) -> None:
