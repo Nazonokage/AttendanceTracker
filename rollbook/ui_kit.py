@@ -285,10 +285,11 @@ class Meter(tk.Canvas):
 
 
 class ScrollFrame(tk.Frame):
-    def __init__(self, parent, bg=None, horizontal=False):
+    def __init__(self, parent, bg=None, horizontal=False, center: bool = False):
         bg = bg or C["surface"]
         super().__init__(parent, bg=bg)
         self.horizontal = horizontal
+        self.center = center
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
         self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.inner = tk.Frame(self.canvas, bg=bg)
@@ -303,8 +304,11 @@ class ScrollFrame(tk.Frame):
         else:
             self.vsb.pack(side="right", fill="y")
             self.canvas.pack(side="left", fill="both", expand=True)
-        self.inner.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.inner.bind("<Configure>", lambda _e: self._sync_scroll_layout())
         self.canvas.bind("<Configure>", self._on_canvas_configure)
+        if center:
+            self.canvas.bind("<ButtonPress-1>", lambda e: self.canvas.scan_mark(e.x, e.y))
+            self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.bind_all(seq, self._on_wheel, add="+")
 
@@ -320,7 +324,7 @@ class ScrollFrame(tk.Frame):
         return False
 
     def _on_wheel(self, e):
-        if not self._inside(e) or self.inner.winfo_reqheight() <= self.canvas.winfo_height():
+        if not self._inside(e):
             return
         if getattr(e, "num", 0) == 4:
             d = -1
@@ -328,11 +332,34 @@ class ScrollFrame(tk.Frame):
             d = 1
         else:
             d = -1 if e.delta > 0 else 1
-        self.canvas.yview_scroll(d * 2, "units")
+        shift = bool(getattr(e, "state", 0) & 0x1)
+        can_v = self.inner.winfo_reqheight() > self.canvas.winfo_height()
+        can_h = self.horizontal and self.inner.winfo_reqwidth() > self.canvas.winfo_width()
+        if (shift and can_h) or (can_h and not can_v):
+            self.canvas.xview_scroll(d * 2, "units")
+        elif can_v:
+            self.canvas.yview_scroll(d * 2, "units")
+
+    def _sync_scroll_layout(self):
+        if not self.canvas.winfo_exists():
+            return
+        cw = max(1, self.canvas.winfo_width())
+        ch = max(1, self.canvas.winfo_height())
+        iw = max(1, self.inner.winfo_reqwidth())
+        ih = max(1, self.inner.winfo_reqheight())
+        if self.center:
+            x = max(0, (cw - iw) // 2)
+            y = max(0, (ch - ih) // 2)
+            self.canvas.coords(self._win, x, y)
+            self.canvas.configure(scrollregion=(0, 0, max(cw, iw), max(ch, ih)))
+        else:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
     def _on_canvas_configure(self, event):
-        width = max(event.width, self.inner.winfo_reqwidth()) if self.horizontal else event.width
-        self.canvas.itemconfigure(self._win, width=width)
+        if not self.center:
+            width = max(event.width, self.inner.winfo_reqwidth()) if self.horizontal else event.width
+            self.canvas.itemconfigure(self._win, width=width)
+        self._sync_scroll_layout()
 
 
 # ------------------------------------------------------------------ modal form

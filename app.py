@@ -326,8 +326,36 @@ class AttendanceApp(
             save_project(self.project)
 
     def _on_close(self) -> None:
-        self._persist()
-        self.destroy()
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
+        try:
+            self._persist()
+        except Exception:
+            pass
+        try:
+            for job_id in self.tk.splitlist(self.tk.call("after", "info")):
+                try:
+                    self.after_cancel(job_id)
+                except tk.TclError:
+                    pass
+        except tk.TclError:
+            pass
+        for child in list(self.winfo_children()):
+            if isinstance(child, tk.Toplevel):
+                try:
+                    child.destroy()
+                except tk.TclError:
+                    pass
+        try:
+            self.withdraw()
+            self.quit()
+        except tk.TclError:
+            pass
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
 
     # ================================================================ FILE / GLOBAL
     def _refresh_all(self):

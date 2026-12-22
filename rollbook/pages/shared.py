@@ -428,12 +428,13 @@ class SharedHelpersMixin:
                     drag["source"] = idx
 
         def motion(event):
-            if drag["source"] is not None:
+            if drag.get("source") is not None:
                 tree.configure(cursor="exchange")
                 return "break"
 
         def release(event):
-            source = drag.pop("source", None)
+            source = drag.get("source")
+            drag["source"] = None
             if source is None:
                 return
             tree.configure(cursor="")

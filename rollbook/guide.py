@@ -73,7 +73,7 @@ GUIDE_TOPICS: List[Tuple[str, str, str, str, List[Tuple[str, List[Tuple[str, str
                 "Randomizing seats",
                 [
                     ("bullet", "Randomize seats — Shuffles all unpinned students randomly across the grid. Any seats you pinned stay right where they are."),
-                    ("bullet", "Randomize empty — Keeps everyone already seated in place and randomly assigns only unseated students into open seats."),
+                    ("bullet", "Shuffle unseated — Keeps everyone already seated in place and randomly assigns only unseated students into open seats."),
                     ("bullet", "Auto-fill — Places unseated students in roster order into empty seats."),
                     ("bullet", "Clear — Clears unpinned seats (or clears all seats if none are pinned, with confirmation)."),
                 ],

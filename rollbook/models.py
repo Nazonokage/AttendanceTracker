@@ -214,10 +214,11 @@ class Subject:
     students: List[Student] = field(default_factory=list)
     sessions: List[Session] = field(default_factory=list)
     # seating: list of rows, each row is list of student indices or None
-    # seating_layout: per-row seat groups, e.g. [[3, 3], [5, 4]]
+    # seating_config: {rows, sections, pattern, overrides}
     seating_rows: int = 5
     seating_cols: int = 6
     seating_layout: List[List[int]] = field(default_factory=list)
+    seating_config: Dict[str, Any] = field(default_factory=dict)
     seating: List[List[Optional[int]]] = field(default_factory=list)
     seating_pinned: List[List[bool]] = field(default_factory=list)
     seating_history: List[Dict[str, str]] = field(default_factory=list)
@@ -239,52 +240,255 @@ class Subject:
     def class_info(self) -> str:
         return " · ".join(part for part in (self.year_level.strip(), self.section.strip()) if part)
 
-    def ensure_seating(self):
-        if not self.seating_layout:
-            rows = max(1, int(self.seating_rows or 5))
-            cols = max(1, int(self.seating_cols or 6))
-            self.seating_layout = [[cols] for _ in range(rows)]
-        else:
-            clean_layout = []
-            for groups in self.seating_layout:
-                valid_groups = [int(n) for n in groups if str(n).isdigit() and 1 <= int(n) <= 12]
-                if valid_groups and sum(valid_groups) <= 12:
-                    clean_layout.append(valid_groups)
-            self.seating_layout = clean_layout or [[6] for _ in range(max(1, int(self.seating_rows or 5)))]
+    @staticmethod
+    def default_seating_config(rows: int = 5, cols: int = 6) -> Dict[str, Any]:
+        total_c = max(2, min(12, int(cols or 6)))
+        left = total_c // 2
+        right = total_c - left
+        total_r = max(1, min(12, int(rows or 5)))
+        return {
+            "rows": total_r,
+            "row_sections": [{"type": "seats", "rows": total_r}],
+            "sections": [
+                {"type": "seats", "cols": left},
+                {"type": "aisle", "width": 1},
+                {"type": "seats", "cols": right},
+            ],
+            "pattern": "grid",
+            "overrides": {},
+            "teacher_desk": True,
+        }
 
-        self.seating_rows = len(self.seating_layout)
-        self.seating_cols = max(sum(groups) for groups in self.seating_layout)
-        old_seating = self.seating
-        old_pinned = self.seating_pinned
-        old_seats = [
-            (val, bool(old_pinned[r][c]) if r < len(old_pinned) and c < len(old_pinned[r]) else False)
-            for r, row in enumerate(old_seating)
-            for c, val in enumerate(row)
-            if isinstance(val, int) and 0 <= val < len(self.students)
+    @classmethod
+    def normalize_seating_config(cls, config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        if not isinstance(config, dict):
+            return cls.default_seating_config()
+
+        def _norm_axis(raw_list, count_key: str, max_total: int, fallback: int) -> List[Dict[str, Any]]:
+            out: List[Dict[str, Any]] = []
+            total = 0
+            for sec in (raw_list or []):
+                if not isinstance(sec, dict):
+                    continue
+                stype = sec.get("type")
+                if stype == "aisle":
+                    if out and out[-1]["type"] != "aisle":
+                        out.append({"type": "aisle", "width": 1})
+                elif stype == "seats":
+                    try:
+                        cnt = max(1, min(12, int(sec.get(count_key, 1) or 1)))
+                    except (TypeError, ValueError):
+                        cnt = 1
+                    if total + cnt > max_total:
+                        cnt = max(0, max_total - total)
+                    if cnt >= 1:
+                        # Automatically merge adjacent seat blocks when no aisle separates them.
+                        if out and out[-1]["type"] == "seats":
+                            merged = min(12, out[-1][count_key] + cnt)
+                            total += merged - out[-1][count_key]
+                            out[-1][count_key] = merged
+                        else:
+                            out.append({"type": "seats", count_key: cnt})
+                            total += cnt
+            while out and out[-1]["type"] == "aisle":
+                out.pop()
+            if not any(s["type"] == "seats" for s in out):
+                out = [{"type": "seats", count_key: fallback}]
+            return out
+
+        sections = _norm_axis(config.get("sections"), "cols", 14, 6)
+        raw_row_secs = config.get("row_sections")
+        if not raw_row_secs:
+            try:
+                r_fallback = max(1, min(12, int(config.get("rows", 5) or 5)))
+            except (TypeError, ValueError):
+                r_fallback = 5
+            raw_row_secs = [{"type": "seats", "rows": r_fallback}]
+        row_sections = _norm_axis(raw_row_secs, "rows", 12, 5)
+        rows = sum(s["rows"] for s in row_sections if s["type"] == "seats")
+
+        pattern = config.get("pattern", "grid")
+        if pattern not in ("grid", "checkerboard", "staggered"):
+            pattern = "grid"
+        raw_ov = config.get("overrides") or {}
+        overrides: Dict[str, str] = {}
+        if isinstance(raw_ov, dict):
+            for k, v in raw_ov.items():
+                if v in ("seat", "aisle", "blocked", "teacher_desk") and isinstance(k, str) and "-" in k:
+                    overrides[k] = v
+        return {
+            "rows": rows,
+            "row_sections": row_sections,
+            "sections": sections,
+            "pattern": pattern,
+            "overrides": overrides,
+            "teacher_desk": bool(config.get("teacher_desk", True)),
+        }
+
+    @classmethod
+    def compile_seating_axes(
+        cls, config: Dict[str, Any]
+    ) -> Tuple[List[List[str]], List[Optional[int]], List[Optional[int]]]:
+        """Compile seating_config into (grid[r][c], seat_row_nums[r], seat_col_nums[c])."""
+        cfg = cls.normalize_seating_config(config)
+
+        row_types: List[str] = []
+        seat_row_nums: List[Optional[int]] = []
+        r_counter = 0
+        for sec in cfg["row_sections"]:
+            if sec["type"] == "aisle":
+                row_types.append("aisle")
+                seat_row_nums.append(None)
+            else:
+                for _ in range(sec["rows"]):
+                    r_counter += 1
+                    row_types.append("seat")
+                    seat_row_nums.append(r_counter)
+
+        col_types: List[str] = []
+        seat_col_nums: List[Optional[int]] = []
+        c_counter = 0
+        for sec in cfg["sections"]:
+            if sec["type"] == "aisle":
+                col_types.append("aisle")
+                seat_col_nums.append(None)
+            else:
+                for _ in range(sec["cols"]):
+                    c_counter += 1
+                    col_types.append("seat")
+                    seat_col_nums.append(c_counter)
+
+        total_seat_cols = c_counter
+        pattern = cfg["pattern"]
+        overrides = cfg["overrides"]
+        grid: List[List[str]] = []
+        for r, rtype in enumerate(row_types):
+            row_cells: List[str] = []
+            for c, ctype in enumerate(col_types):
+                if rtype == "aisle" or ctype == "aisle":
+                    cell = "aisle"
+                else:
+                    sr_idx = (seat_row_nums[r] or 1) - 1
+                    sc_idx = (seat_col_nums[c] or 1) - 1
+                    if pattern == "checkerboard":
+                        cell = "seat" if (sr_idx + sc_idx) % 2 == 0 else "blocked"
+                    elif pattern == "staggered":
+                        if total_seat_cols >= 3 and (
+                            (sr_idx % 2 == 1 and sc_idx == 0)
+                            or (sr_idx % 2 == 0 and sc_idx == total_seat_cols - 1)
+                        ):
+                            cell = "blocked"
+                        elif total_seat_cols == 2 and (sr_idx + sc_idx) % 2 == 1:
+                            cell = "blocked"
+                        else:
+                            cell = "seat"
+                    else:
+                        cell = "seat"
+                ov = overrides.get(f"{r}-{c}")
+                if ov in ("seat", "aisle", "blocked", "teacher_desk"):
+                    cell = ov
+                row_cells.append(cell)
+            grid.append(row_cells)
+        return grid, seat_row_nums, seat_col_nums
+
+    @classmethod
+    def compile_seating_config(cls, config: Dict[str, Any]) -> Tuple[List[List[str]], List[Optional[int]]]:
+        grid, _row_nums, col_nums = cls.compile_seating_axes(config)
+        return grid, col_nums
+
+    def compiled_seating_grid(self) -> List[List[str]]:
+        self.ensure_seating()
+        grid, _ = self.compile_seating_config(self.seating_config)
+        return grid
+
+    def seating_capacity(self) -> int:
+        grid = self.compiled_seating_grid()
+        return sum(1 for row in grid for cell in row if cell == "seat")
+
+    def seating_blocked_count(self) -> int:
+        grid = self.compiled_seating_grid()
+        return sum(1 for row in grid for cell in row if cell == "blocked")
+
+    def is_active_seat(self, r: int, c: int) -> bool:
+        grid = self.compiled_seating_grid()
+        return 0 <= r < len(grid) and 0 <= c < len(grid[r]) and grid[r][c] == "seat"
+
+    def seat_label(self, r: int, c: int) -> str:
+        _, row_nums, col_nums = self.compile_seating_axes(self.seating_config)
+        row_num = row_nums[r] if 0 <= r < len(row_nums) and row_nums[r] is not None else (r + 1)
+        col_num = col_nums[c] if 0 <= c < len(col_nums) and col_nums[c] is not None else (c + 1)
+        return f"R{row_num}·C{col_num}"
+
+    def ensure_seating(self):
+        migrated_from_legacy = False
+        if not self.seating_config:
+            migrated_from_legacy = True
+            if self.seating_layout:
+                first_row = [
+                    int(n) for n in self.seating_layout[0]
+                    if str(n).isdigit() and 1 <= int(n) <= 12
+                ]
+                sections: List[Dict[str, Any]] = []
+                for idx, cnt in enumerate(first_row or [int(self.seating_cols or 6)]):
+                    if idx:
+                        sections.append({"type": "aisle", "width": 1})
+                    sections.append({"type": "seats", "cols": cnt})
+                self.seating_config = self.normalize_seating_config({
+                    "rows": len(self.seating_layout),
+                    "sections": sections,
+                    "pattern": "grid",
+                    "overrides": {},
+                })
+            else:
+                self.seating_config = self.default_seating_config(
+                    self.seating_rows or 5, self.seating_cols or 6
+                )
+        else:
+            self.seating_config = self.normalize_seating_config(self.seating_config)
+
+        grid, seat_nums = self.compile_seating_config(self.seating_config)
+        rows = len(grid)
+        grid_cols = len(grid[0]) if grid else 0
+        seat_cols_only = sum(1 for n in seat_nums if n is not None)
+
+        self.seating_rows = rows
+        self.seating_cols = seat_cols_only
+        self.seating_layout = [
+            [s["cols"] for s in self.seating_config["sections"] if s["type"] == "seats"]
+            for _ in range(rows)
         ]
 
-        normalized = [[None] * sum(groups) for groups in self.seating_layout]
-        pinned_norm = [[False] * len(row) for row in normalized]
+        old_seating = self.seating
+        old_pinned = self.seating_pinned
+        normalized: List[List[Optional[int]]] = [[None] * grid_cols for _ in range(rows)]
+        pinned_norm: List[List[bool]] = [[False] * grid_cols for _ in range(rows)]
         seen: set[int] = set()
-        for r, row in enumerate(normalized):
+
+        for r in range(rows):
             source = old_seating[r] if r < len(old_seating) else []
             source_p = old_pinned[r] if r < len(old_pinned) else []
-            for c in range(len(row)):
-                val = source[c] if c < len(source) else None
+            legacy_row = (
+                migrated_from_legacy
+                and len(source) == seat_cols_only
+                and seat_cols_only < grid_cols
+            )
+            seat_idx_cursor = 0
+            for c in range(grid_cols):
+                if legacy_row:
+                    if seat_nums[c] is None:
+                        continue
+                    src_c = seat_idx_cursor
+                    seat_idx_cursor += 1
+                else:
+                    src_c = c
+                if grid[r][c] != "seat":
+                    continue
+                val = source[src_c] if src_c < len(source) else None
                 if isinstance(val, int) and 0 <= val < len(self.students) and val not in seen:
-                    row[c] = val
-                    pinned_norm[r][c] = bool(source_p[c]) if c < len(source_p) else False
+                    normalized[r][c] = val
+                    pinned_norm[r][c] = bool(source_p[src_c]) if src_c < len(source_p) else False
                     seen.add(val)
-        for val, was_pinned in old_seats:
-            if val in seen:
-                continue
-            target = next(((r, c) for r, row in enumerate(normalized) for c, seat in enumerate(row) if seat is None), None)
-            if target is None:
-                break
-            r, c = target
-            normalized[r][c] = val
-            pinned_norm[r][c] = was_pinned
-            seen.add(val)
+
         self.seating, self.seating_pinned = normalized, pinned_norm
 
     def seat_for_student(self, student_idx: int) -> Optional[tuple[int, int]]:
@@ -326,6 +530,7 @@ class Subject:
             "seating_rows": self.seating_rows,
             "seating_cols": self.seating_cols,
             "seating_layout": self.seating_layout,
+            "seating_config": self.seating_config,
             "seating": self.seating,
             "seating_pinned": self.seating_pinned,
             "seating_history": self.seating_history,
@@ -354,6 +559,7 @@ class Subject:
             seating_rows=data.get("seating_rows", 5),
             seating_cols=data.get("seating_cols", 6),
             seating_layout=data.get("seating_layout", []),
+            seating_config=data.get("seating_config", {}),
             seating=data.get("seating", []),
             seating_pinned=data.get("seating_pinned", []),
             seating_history=list(data.get("seating_history", [])),
